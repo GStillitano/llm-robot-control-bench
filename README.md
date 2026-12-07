@@ -24,8 +24,7 @@ rua_sandbox/
 ├── tools.py         # Tool schemas for direct / keypose / skills control modes
 ├── agent.py         # Closed-loop LLM agent with latency & token cost tracking
 ├── benchmark.py     # Multi-seed sweep runner + Markdown summary reporter
-├── demo_headless.py # Scripted Lift baseline (saves MP4 + PNG snapshots)
-├── demo_live.py     # Interactive macOS 3D viewer (`mjpython`)
+├── assets/          # README rollout GIFs and benchmark plots
 └── requirements.txt
 ```
 
@@ -53,12 +52,6 @@ export GEMINI_API_KEY="your-key-here"
   --control-modes direct keypose skills \
   --models gemini-3.5-flash-lite \
   --episodes 5
-```
-
-### Quick simulator sanity checks
-```bash
-.venv/bin/python demo_headless.py   # Headless scripted Lift -> outputs/lift_demo.mp4
-.venv/bin/mjpython demo_live.py     # Interactive 3D viewer on macOS
 ```
 
 ## Benchmark Results
