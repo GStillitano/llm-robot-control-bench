@@ -13,6 +13,8 @@ results/
 *.mp4
 *.png
 *.gif
+!assets/*.png
+!assets/*.gif
 
 # Secrets
 .env

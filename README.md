@@ -1,5 +1,9 @@
 # Efficient LLM Control Stack for Robot Manipulation (MuJoCo + robosuite)
 
+![Gemini LLM Robot Rollout (Front + Wrist Cameras)](assets/lift_rollout.gif)
+
+*Closed-loop Franka Panda rollout controlled by Gemini (`agentview` front camera + `eye-in-hand` wrist camera).*
+
 A lightweight research framework and benchmark for evaluating **LLM-driven robot manipulation** on a simulated Franka Panda arm with a parallel gripper (`robosuite` / `MuJoCo`).
 
 The goal is to measure **task success alongside wall-clock time, token usage, and API cost** across three design axes:
