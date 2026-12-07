@@ -22,7 +22,9 @@ def run_sweep(
     models: list[str],
     n_episodes: int = 5,
     max_turns: int = 15,
+    thinking_level: str = "low",
     save_videos: bool = False,
+    output_path: Path | None = None,
 ) -> list[EpisodeResult]:
     """Run all combinations of (env, obs_mode, control_mode, model) across `n_episodes` seeds."""
     all_results: list[EpisodeResult] = []
@@ -36,6 +38,7 @@ def run_sweep(
                             obs_mode=obs_mode,
                             control_mode=control_mode,
                             model=model,
+                            thinking_level=thinking_level,
                             max_turns=max_turns,
                             save_video=save_videos,
                         )
@@ -58,6 +61,8 @@ def run_sweep(
                                 error=str(exc),
                             )
                         all_results.append(result)
+                        if output_path is not None:
+                            save_results(all_results, output_path=output_path)
                         status = "OK" if result.success else (f"ERR({result.error})" if result.error else "FAIL")
                         print(
                             f"[{env} | {obs_mode} | {control_mode} | {model} | s{seed}] "
@@ -118,6 +123,7 @@ def parse_args() -> argparse.Namespace:
         choices=["direct", "keypose", "skills"],
     )
     parser.add_argument("--models", nargs="+", default=["gemini-3.5-flash-lite"])
+    parser.add_argument("--thinking-level", default="low", choices=["minimal", "low", "medium", "high"])
     parser.add_argument("--episodes", type=int, default=5)
     parser.add_argument("--max-turns", type=int, default=15)
     parser.add_argument("--save-videos", action="store_true")
@@ -126,6 +132,8 @@ def parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     args = parse_args()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_file = RESULTS_DIR / f"benchmark_{stamp}.json"
     all_results = run_sweep(
         envs=args.envs,
         obs_modes=args.obs_modes,
@@ -133,8 +141,10 @@ if __name__ == "__main__":
         models=args.models,
         n_episodes=args.episodes,
         max_turns=args.max_turns,
+        thinking_level=args.thinking_level,
         save_videos=args.save_videos,
+        output_path=out_file,
     )
-    out_file = save_results(all_results)
+    save_results(all_results, output_path=out_file)
     print(f"\nSaved raw results to {out_file}\n")
     print(format_summary_table(all_results))

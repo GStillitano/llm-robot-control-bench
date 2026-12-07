@@ -132,6 +132,31 @@ def build_tool_map(harness: RobotHarness, control_mode: str) -> dict:
     raise ValueError(f"Unknown control_mode: {control_mode}")
 
 
+def _create_interaction_with_retry(
+    client: genai.Client,
+    max_retries: int = 4,
+    base_delay_s: float = 5.0,
+    **kwargs,
+):
+    """Call client.interactions.create with exponential backoff on transient 429/500/503 errors.
+
+    Returns (interaction, retry_sleep_s) so backoff time can be excluded from wall-clock latency.
+    """
+    retry_sleep_s = 0.0
+    for attempt in range(max_retries + 1):
+        try:
+            return client.interactions.create(**kwargs), retry_sleep_s
+        except Exception as exc:
+            msg = str(exc)
+            is_transient = any(code in msg for code in ("429", "500", "503", "service_unavailable", "RESOURCE_EXHAUSTED"))
+            if not is_transient or attempt == max_retries:
+                raise
+            delay = base_delay_s * (2 ** attempt)
+            print(f"  [retry {attempt + 1}/{max_retries}] transient API error, waiting {delay:.0f}s...", flush=True)
+            time.sleep(delay)
+            retry_sleep_s += delay
+
+
 def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
     """Run one seeded episode and return structured metrics (success, time, tokens, cost)."""
     client = genai.Client()
@@ -143,6 +168,7 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
     )
     obs = harness.reset(seed=seed)
     t0 = time.perf_counter()
+    total_retry_sleep_s = 0.0
     total_in_tokens = 0
     total_out_tokens = 0
     turns = 0 
@@ -155,7 +181,8 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
 
     try:
         for _ in range(config.max_turns):
-            interaction = client.interactions.create(
+            interaction, slept_s = _create_interaction_with_retry(
+                client,
                 model=config.model,
                 input=next_input,
                 tools=get_tools(config.control_mode),
@@ -163,6 +190,7 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
                 generation_config={"thinking_level": config.thinking_level},
                 previous_interaction_id=prev_id,
             )
+            total_retry_sleep_s += slept_s
             turns += 1
             in_tok, out_tok = extract_token_usage(interaction)
             total_in_tokens += in_tok
@@ -202,7 +230,7 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
         success=bool(obs["success"]),
         turns=turns,
         sim_steps=harness.sim_steps,
-        wall_clock_s=round(time.perf_counter() - t0, 3),
+        wall_clock_s=round(time.perf_counter() - t0 - total_retry_sleep_s, 3),
         input_tokens=total_in_tokens,
         output_tokens=total_out_tokens,
         estimated_cost_usd=estimate_cost_usd(config.model, total_in_tokens, total_out_tokens),

@@ -91,6 +91,13 @@ class RobotHarness:
         """Reset the simulation with an optional seed and return the initial observation."""
         if seed is not None:
             np.random.seed(seed)
+            rng = np.random.default_rng(seed)
+            self.env.rng = rng
+            if getattr(self.env, "placement_initializer", None) is not None:
+                self.env.placement_initializer.rng = rng
+            for robot in getattr(self.env, "robots", []):
+                if hasattr(robot, "rng"):
+                    robot.rng = rng
         self._last_obs = self.env.reset()
         self.gripper_state = -1.0
         self.sim_steps = 0
