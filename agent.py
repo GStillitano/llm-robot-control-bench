@@ -1,0 +1,239 @@
+"""Closed-loop LLM Robot-Use Agent supporting multiple observation & control modes.
+
+Compares:
+  - Observation modes: text (structured 3D state) vs. vision (front + wrist RGB)
+  - Control modes:     direct (move_ee) vs. keypose (move_to_pose) vs. skills (pick/place)
+  - Model sizes:       e.g., gemini-3.5-flash-lite vs. larger Gemini models
+
+Before running, set your API key:
+  export GEMINI_API_KEY="your-key-here"
+"""
+
+import argparse
+import base64
+import io
+import json
+from pathlib import Path
+import time
+
+from google import genai
+import numpy as np
+from PIL import Image
+
+from config import EpisodeResult, ExperimentConfig, ObsMode, TASK_GOALS, estimate_cost_usd
+from harness import RobotHarness
+from tools import get_tools
+
+
+def build_system_instruction(config: ExperimentConfig) -> str:
+    """Build a concise, mode-aware system prompt for the robot agent."""
+    goal = TASK_GOALS[config.env_name]
+
+    obs_desc = (
+        "You receive structured JSON state containing the robot end-effector position (`eef_pos`), "
+        "gripper state, task success flag, and 3D world coordinates of relevant objects in meters."
+        if config.obs_mode == "text"
+        else (
+            "Each observation includes JSON proprioception (`eef_pos`, `gripper`, `success`) plus a "
+            "side-by-side image: LEFT = front camera (agentview), RIGHT = wrist camera (eye-in-hand)."
+        )
+    )
+
+    control_hints = {
+        "direct": (
+            "Use `move_ee(dx, dy, dz)` for relative motions and `set_gripper('open'|'close')`. "
+            "Align above the object, descend to grasp height (z ~ 0.82), close gripper, and lift."
+        ),
+        "keypose": (
+            "Use `move_to_pose(x, y, z)` to move directly to sparse 3D keyposes and `set_gripper('open'|'close')`. "
+            "Move above the object first (z + 0.12), descend to grasp height, close gripper, then lift/place."
+        ),
+        "skills": (
+            "Use high-level skills `pick(x, y, z)` and `place(x, y, z)` with the object/target coordinates."
+        ),
+    }[config.control_mode]
+
+    return (
+        f"You control a Franka Panda robot arm with a parallel gripper in simulation.\n"
+        f"Goal: {goal}\n\n"
+        f"Observation format:\n{obs_desc}\n\n"
+        f"Coordinate system (meters): +x toward front camera, +y right, +z up (table ~ z=0.80).\n\n"
+        f"Control instructions:\n{control_hints}\n\n"
+        f"Call tools until `success` is true. Be concise and minimize unnecessary turns."
+    )
+
+
+def encode_image(rgb_array: np.ndarray) -> str:
+    """Encode an HxWx3 uint8 RGB array as a base64 JPEG string."""
+    buf = io.BytesIO()
+    Image.fromarray(rgb_array).save(buf, format="JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def obs_to_content(harness: RobotHarness, obs: dict, obs_mode: ObsMode) -> list[dict]:
+    """Convert a harness observation into Gemini Interactions API content blocks."""
+    if obs_mode == "text":
+        state = harness.get_text_state()
+        return [{"type": "text", "text": json.dumps(state)}]
+    elif obs_mode == "vision":
+        state = {
+            "eef_pos": obs["eef_pos"],
+            "gripper": obs["gripper"],
+            "success": obs["success"]
+        }
+        img = encode_image(obs["image"])
+        return [
+            {"type": "text", "text": json.dumps(state)},
+            {"type": "image", "data": img, "mime_type": "image/jpeg"},
+        ]
+    raise ValueError(f"Unknown obs_mode: {obs_mode}")
+    
+        
+
+
+def extract_token_usage(interaction) -> tuple[int, int]:
+    """Extract (input_tokens, output_tokens) from a Gemini interaction response."""
+    u = getattr(interaction, "usage", None) or getattr(interaction, "usage_metadata", None)
+    if u is None:
+        return (0, 0)
+    in_tokens = (
+        getattr(u, "prompt_token_count", None)
+        or getattr(u, "total_input_tokens", None)
+        or getattr(u, "input_tokens", None)
+        or 0
+    )
+    out_tokens = (
+        getattr(u, "response_token_count", None)
+        or getattr(u, "total_output_tokens", None)
+        or getattr(u, "output_tokens", None)
+        or 0
+    )
+    thoughts = getattr(u, "thoughts_token_count", None) or 0
+    return (int(in_tokens), int(out_tokens + thoughts))
+
+
+def build_tool_map(harness: RobotHarness, control_mode: str) -> dict:
+    """Map tool names to bound methods on RobotHarness for the active control mode."""
+    if control_mode == "direct":
+        return {
+            "move_ee": lambda dx, dy, dz: harness.move_ee(dx=dx, dy=dy, dz=dz),
+            "set_gripper": lambda state: harness.set_gripper(state=state),
+        }
+    if control_mode == "keypose":
+        return {
+            "move_to_pose": lambda x, y, z: harness.move_to_pose(x=x, y=y, z=z),
+            "set_gripper": lambda state: harness.set_gripper(state=state),
+        }
+    if control_mode == "skills":
+        return {
+            "pick": lambda x, y, z: harness.pick(x=x, y=y, z=z),
+            "place": lambda x, y, z: harness.place(x=x, y=y, z=z),
+        }
+    raise ValueError(f"Unknown control_mode: {control_mode}")
+
+
+def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
+    """Run one seeded episode and return structured metrics (success, time, tokens, cost)."""
+    client = genai.Client()
+    harness = RobotHarness(
+        env_name=config.env_name,
+        horizon=config.horizon,
+        render_obs=(config.obs_mode == "vision"),
+        record_video=config.save_video
+    )
+    obs = harness.reset(seed=seed)
+    t0 = time.perf_counter()
+    total_in_tokens = 0
+    total_out_tokens = 0
+    turns = 0 
+    prev_id = None
+    next_input = [
+        {"type": "text", "text": f"Initial scene. {TASK_GOALS[config.env_name]}"},
+        *obs_to_content(harness, obs, config.obs_mode),
+    ]
+    tool_map = build_tool_map(harness, config.control_mode)
+
+    try:
+        for _ in range(config.max_turns):
+            interaction = client.interactions.create(
+                model=config.model,
+                input=next_input,
+                tools=get_tools(config.control_mode),
+                system_instruction=build_system_instruction(config),
+                generation_config={"thinking_level": config.thinking_level},
+                previous_interaction_id=prev_id,
+            )
+            turns += 1
+            in_tok, out_tok = extract_token_usage(interaction)
+            total_in_tokens += in_tok
+            total_out_tokens += out_tok
+
+            function_results = []
+            for step in interaction.steps:
+                if step.type == "function_call":
+                    try:
+                        obs = tool_map[step.name](**step.arguments)
+                        result_content = obs_to_content(harness, obs, config.obs_mode)
+                    except (KeyError, TypeError, ValueError) as exc:
+                        result_content = [{"type": "text", "text": f"Tool call error: {exc}"}]
+                    function_results.append({
+                        "type": "function_result",
+                        "name": step.name,
+                        "call_id": step.id,
+                        "result": result_content,
+                    })
+
+            if obs["success"] or harness.done or not function_results:
+                break
+            next_input = function_results
+            prev_id = interaction.id
+    finally:
+        if config.save_video:
+            video_name = f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{config.model}_s{seed}.mp4"
+            harness.save_video(Path(__file__).parent / "outputs" / video_name)
+        harness.close()
+
+    return EpisodeResult(
+        env_name=config.env_name,
+        obs_mode=config.obs_mode,
+        control_mode=config.control_mode,
+        model=config.model,
+        seed=seed,
+        success=bool(obs["success"]),
+        turns=turns,
+        sim_steps=harness.sim_steps,
+        wall_clock_s=round(time.perf_counter() - t0, 3),
+        input_tokens=total_in_tokens,
+        output_tokens=total_out_tokens,
+        estimated_cost_usd=estimate_cost_usd(config.model, total_in_tokens, total_out_tokens),
+    )
+    
+        
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run a single RUA episode.")
+    parser.add_argument("--env", default="Lift", choices=["Lift", "Stack", "PickPlaceCan"])
+    parser.add_argument("--obs-mode", default="text", choices=["text", "vision"])
+    parser.add_argument("--control-mode", default="keypose", choices=["direct", "keypose", "skills"])
+    parser.add_argument("--model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--thinking-level", default="low", choices=["minimal", "low", "medium", "high"])
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--max-turns", type=int, default=15)
+    parser.add_argument("--save-video", action="store_true")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    cfg = ExperimentConfig(
+        env_name=args.env,
+        obs_mode=args.obs_mode,
+        control_mode=args.control_mode,
+        model=args.model,
+        thinking_level=args.thinking_level,
+        max_turns=args.max_turns,
+        save_video=args.save_video,
+    )
+    result = run_episode(cfg, seed=args.seed)
+    print(json.dumps(result.to_dict(), indent=2))

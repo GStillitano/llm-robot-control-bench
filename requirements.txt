@@ -1,0 +1,7 @@
+robosuite==1.5.2
+mujoco==3.2.7
+google-genai>=3.7.0
+numpy>=1.26.0
+pillow>=10.0.0
+imageio>=2.34.0
+imageio-ffmpeg>=0.5.1
