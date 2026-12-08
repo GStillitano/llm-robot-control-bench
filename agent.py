@@ -15,10 +15,12 @@ import io
 import json
 import os
 from pathlib import Path
+import ssl
 import time
 import urllib.error
 import urllib.request
 
+import certifi
 from google import genai
 import numpy as np
 from PIL import Image
@@ -179,12 +181,13 @@ def _openai_compat_chat(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     body = json.dumps(payload).encode("utf-8")
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
 
     retry_sleep_s = 0.0
     for attempt in range(max_retries + 1):
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as resp:
                 return json.loads(resp.read().decode("utf-8")), retry_sleep_s
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="ignore")
