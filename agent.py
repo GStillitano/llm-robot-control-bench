@@ -249,15 +249,27 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
 
     try:
         for _ in range(config.max_turns):
+            # Qwen3 reasoning models can corrupt tool XML tags at greedy temperature=0.0.
+            temp = max(config.temperature, 0.2) if "qwen" in model_id.lower() else config.temperature
             payload = {
                 "model": model_id,
                 "messages": messages,
                 "tools": openai_tools,
                 "tool_choice": "auto",
-                "temperature": config.temperature,
+                "temperature": temp,
                 "seed": seed,
             }
-            data, slept_s = _openai_compat_chat(url, api_key, payload)
+            try:
+                data, slept_s = _openai_compat_chat(url, api_key, payload)
+            except RuntimeError as exc:
+                if "tool_use_failed" in str(exc):
+                    turns += 1
+                    messages.append({
+                        "role": "user",
+                        "content": "Your previous tool call failed schema validation. Call one tool with valid JSON arguments matching the exact parameter names.",
+                    })
+                    continue
+                raise
             total_retry_sleep_s += slept_s
             turns += 1
 
