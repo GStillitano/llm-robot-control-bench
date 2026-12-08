@@ -36,12 +36,18 @@ MODEL_MARKERS = {
 
 
 def load_records(paths: list[str]) -> list[dict]:
-    """Load and deduplicate episode records across one or more JSON files (latest wins)."""
+    """Load and deduplicate valid (non-error) episode records across JSON files (latest wins)."""
     dedup: dict[tuple, dict] = {}
+    skipped_errors = 0
     for p in paths:
         for r in json.loads(Path(p).read_text()):
+            if r.get("error"):
+                skipped_errors += 1
+                continue
             key = (r["env_name"], r["obs_mode"], r["control_mode"], r["model"], r["seed"])
             dedup[key] = r
+    if skipped_errors:
+        print(f"Note: excluded {skipped_errors} API-error episodes from aggregation/plots.")
     return list(dedup.values())
 
 
