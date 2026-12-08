@@ -29,7 +29,7 @@ All runs use deterministic per-seed MuJoCo/robosuite resets (`seed ∈ {0, 1, 2}
 
 ### Ablation 1 — Control Abstraction × Model Size (`text` state)
 
-![Efficiency Pareto Frontier](assets/pareto_efficiency.png)
+![Success Rate vs. Time and Cost](assets/efficiency_tradeoff.png)
 
 ![Control Mode Ablation](assets/control_ablation.png)
 
@@ -85,7 +85,7 @@ All runs use deterministic per-seed MuJoCo/robosuite resets (`seed ∈ {0, 1, 2}
 
 ## Key Takeaways & Failure-Mode Analysis
 
-1. **Skills dominate the cost/latency/success Pareto frontier.**  
+1. **Skills give the best balance of success, speed, and cost.**  
    On both `Lift` and `Stack`, `skills` achieved **100% (3/3)** across `gpt-oss-20b`, `gpt-oss-120b`, and `gemini-3.5-flash-lite` while cutting token usage by **8–18×** and wall-clock latency by **4–15×** compared to `direct` control.
 2. **Smaller models are enough once you push motion down into skills — but not for low-level multi-step control.**  
    On `Stack | direct`, `gpt-oss-20b` dropped to **33% (1/3)** (27.4k tokens) while `gpt-oss-120b` solved **100% (3/3)** (9.8k tokens). With `keypose` or `skills`, `gpt-oss-20b` recovered to **100% (3/3)** in **1.99 s** and **\$0.00018** — matching `120b` and `gemini-3.5-flash-lite` at a fraction of the cost and latency.
@@ -105,7 +105,7 @@ rua_sandbox/
 ├── tools.py         # Tool schemas (Gemini Interactions + OpenAI Chat Completions)
 ├── agent.py         # Closed-loop agent (Gemini, Groq, OpenRouter, Ollama) with retry & cost tracking
 ├── benchmark.py     # Multi-seed sweep runner with incremental JSON checkpointing
-├── plot_results.py  # Merges results/*.json into Markdown tables and Pareto/ablation plots
+├── plot_results.py  # Merges results/*.json into Markdown tables and summary plots
 ├── test_harness.py  # Zero-API unit tests for seeded determinism and physics skills
 ├── assets/          # Rollout GIFs and benchmark plots
 └── requirements.txt

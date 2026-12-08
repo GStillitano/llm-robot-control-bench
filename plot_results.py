@@ -79,8 +79,8 @@ def aggregate(records: list[dict]) -> list[dict]:
     return rows
 
 
-def plot_pareto(rows: list[dict], out_path: Path) -> None:
-    """Two-panel Pareto chart (log x-axis): Success Rate vs. Wall-Clock Time and vs. Cost ($)."""
+def plot_efficiency_tradeoff(rows: list[dict], out_path: Path) -> None:
+    """Two-panel scatter chart (log x-axis): Success Rate vs. Wall-Clock Time and vs. Cost ($)."""
     text_rows = [r for r in rows if r["obs"] == "text"]
     if not text_rows:
         return
@@ -112,7 +112,7 @@ def plot_pareto(rows: list[dict], out_path: Path) -> None:
 
     axes[0].set_ylabel("Task Success Rate (%)", fontsize=10)
     fig.suptitle(
-        "Efficiency Pareto Frontier — Text State (Filled = Lift, Hollow = Stack)",
+        "Success Rate vs. Time and Cost — Text State (Filled = Lift, Hollow = Stack)",
         fontsize=12,
         fontweight="bold",
     )
@@ -246,6 +246,6 @@ if __name__ == "__main__":
     records = load_records(sys.argv[1:])
     rows = aggregate(records)
     print_markdown_table(rows)
-    plot_pareto(rows, ASSETS_DIR / "pareto_efficiency.png")
+    plot_efficiency_tradeoff(rows, ASSETS_DIR / "efficiency_tradeoff.png")
     plot_control_bars(rows, ASSETS_DIR / "control_ablation.png")
     plot_text_vs_vision(rows, ASSETS_DIR / "text_vs_vision.png")

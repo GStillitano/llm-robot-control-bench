@@ -16,5 +16,8 @@ results/
 !assets/*.png
 !assets/*.gif
 
+# Local reports
+*.pdf
+
 # Secrets
 .env
