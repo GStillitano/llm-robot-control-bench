@@ -8,14 +8,21 @@ ControlMode = Literal["direct", "keypose", "skills"]
 EnvName = Literal["Lift", "Stack", "PickPlaceCan"]
 
 
-# Official Gemini API Standard Paid Tier pricing (USD per 1M input / output tokens, Dec 2026).
+# Official API Standard Paid Tier pricing (USD per 1M input / output tokens).
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    # Gemini API
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.8-flash": (0.75, 3.75),      # intro rate through Dec 31, 2026 ($1.50/$7.50 after)
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-4-neon": (3.00, 15.00),
     "gemini-4-argon": (4.00, 20.00),
     "gemini-4-carbon": (4.00, 20.00),
+    # Groq (open-weights models)
+    "groq/llama-3.1-8b-instant": (0.05, 0.08),
+    "groq/qwen/qwen3-32b": (0.29, 0.59),
+    "groq/llama-3.3-70b-versatile": (0.59, 0.79),
+    "groq/meta-llama/llama-4-scout-17b-16e-instruct": (0.11, 0.34),
+    "groq/meta-llama/llama-4-maverick-17b-128e-instruct": (0.20, 0.60),
 }
 
 
@@ -33,6 +40,7 @@ class ExperimentConfig:
     control_mode: ControlMode = "keypose"
     model: str = "gemini-3.5-flash-lite"
     thinking_level: str = "low"
+    temperature: float = 0.0
     max_turns: int = 15
     horizon: int = 1000
     save_video: bool = False

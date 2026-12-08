@@ -104,5 +104,20 @@ TOOL_SETS: dict[ControlMode, list[dict]] = {
 
 
 def get_tools(control_mode: ControlMode) -> list[dict]:
-    """Return the tool declaration list for a given control mode."""
+    """Return the Gemini Interactions API tool declaration list for a given control mode."""
     return TOOL_SETS[control_mode]
+
+
+def get_openai_tools(control_mode: ControlMode) -> list[dict]:
+    """Return OpenAI Chat Completions compatible tool schemas (for Groq, OpenRouter, Ollama)."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["parameters"],
+            },
+        }
+        for t in TOOL_SETS[control_mode]
+    ]

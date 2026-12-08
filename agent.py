@@ -13,8 +13,11 @@ import argparse
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import time
+import urllib.error
+import urllib.request
 
 from google import genai
 import numpy as np
@@ -22,7 +25,7 @@ from PIL import Image
 
 from config import EpisodeResult, ExperimentConfig, ObsMode, TASK_GOALS, estimate_cost_usd
 from harness import RobotHarness
-from tools import get_tools
+from tools import get_openai_tools, get_tools
 
 
 def build_system_instruction(config: ExperimentConfig) -> str:
@@ -157,8 +160,165 @@ def _create_interaction_with_retry(
             retry_sleep_s += delay
 
 
+OPENAI_COMPAT_PROVIDERS: dict[str, tuple[str, str | None]] = {
+    "groq/": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY"),
+    "openrouter/": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
+    "ollama/": ("http://localhost:11434/v1/chat/completions", None),
+}
+
+
+def _openai_compat_chat(
+    url: str,
+    api_key: str | None,
+    payload: dict,
+    max_retries: int = 4,
+    base_delay_s: float = 5.0,
+) -> tuple[dict, float]:
+    """POST to an OpenAI-compatible /chat/completions endpoint with exponential backoff."""
+    headers = {"Content-Type": "application/json", "User-Agent": "rua-benchmark/1.0"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    body = json.dumps(payload).encode("utf-8")
+
+    retry_sleep_s = 0.0
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8")), retry_sleep_s
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            is_transient = exc.code in (429, 500, 502, 503, 504)
+            if not is_transient or attempt == max_retries:
+                raise RuntimeError(f"HTTP {exc.code}: {err_body[:300]}") from exc
+            delay = base_delay_s * (2 ** attempt)
+            print(f"  [retry {attempt + 1}/{max_retries}] HTTP {exc.code}, waiting {delay:.0f}s...", flush=True)
+            time.sleep(delay)
+            retry_sleep_s += delay
+
+
+def _obs_to_openai_user_content(harness: RobotHarness, obs: dict, obs_mode: ObsMode, prefix: str = "") -> list[dict] | str:
+    """Format an observation for OpenAI-compatible Chat Completions (text or vision)."""
+    if obs_mode == "text":
+        text = json.dumps(harness.get_text_state())
+        return f"{prefix}{text}"
+    state = {"eef_pos": obs["eef_pos"], "gripper": obs["gripper"], "success": obs["success"]}
+    img_b64 = encode_image(obs["image"])
+    return [
+        {"type": "text", "text": f"{prefix}{json.dumps(state)}"},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
+    ]
+
+
+def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
+    """Run one seeded episode against an OpenAI-compatible backend (Groq, OpenRouter, Ollama)."""
+    prefix = next(p for p in OPENAI_COMPAT_PROVIDERS if config.model.startswith(p))
+    url, env_var = OPENAI_COMPAT_PROVIDERS[prefix]
+    model_id = config.model[len(prefix):]
+    api_key = os.environ.get(env_var) if env_var else None
+    if env_var and not api_key:
+        raise ValueError(f"Set {env_var} in your environment to use {config.model}.")
+
+    harness = RobotHarness(
+        env_name=config.env_name,
+        horizon=config.horizon,
+        render_obs=(config.obs_mode == "vision"),
+        record_video=config.save_video,
+    )
+    obs = harness.reset(seed=seed)
+    t0 = time.perf_counter()
+    total_retry_sleep_s = 0.0
+    total_in_tokens = 0
+    total_out_tokens = 0
+    turns = 0
+
+    tool_map = build_tool_map(harness, config.control_mode)
+    openai_tools = get_openai_tools(config.control_mode)
+    messages: list[dict] = [
+        {"role": "system", "content": build_system_instruction(config)},
+        {
+            "role": "user",
+            "content": _obs_to_openai_user_content(
+                harness, obs, config.obs_mode, prefix=f"Initial scene. {TASK_GOALS[config.env_name]}\n"
+            ),
+        },
+    ]
+
+    try:
+        for _ in range(config.max_turns):
+            payload = {
+                "model": model_id,
+                "messages": messages,
+                "tools": openai_tools,
+                "tool_choice": "auto",
+                "temperature": config.temperature,
+                "seed": seed,
+            }
+            data, slept_s = _openai_compat_chat(url, api_key, payload)
+            total_retry_sleep_s += slept_s
+            turns += 1
+
+            usage = data.get("usage") or {}
+            total_in_tokens += int(usage.get("prompt_tokens") or 0)
+            total_out_tokens += int(usage.get("completion_tokens") or 0)
+
+            msg = data["choices"][0]["message"]
+            messages.append(msg)
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                break
+
+            for tc in tool_calls:
+                fn_name = tc["function"]["name"]
+                raw_args = tc["function"].get("arguments") or "{}"
+                try:
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    obs = tool_map[fn_name](**args)
+                    tool_text = json.dumps(
+                        harness.get_text_state()
+                        if config.obs_mode == "text"
+                        else {"eef_pos": obs["eef_pos"], "gripper": obs["gripper"], "success": obs["success"]}
+                    )
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    tool_text = f"Tool call error: {exc}"
+                messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_text})
+
+            if obs["success"] or harness.done:
+                break
+
+            # OpenAI tool messages are text-only; attach updated camera frame as a user turn in vision mode.
+            if config.obs_mode == "vision":
+                messages.append(
+                    {"role": "user", "content": _obs_to_openai_user_content(harness, obs, "vision", prefix="Updated view:\n")}
+                )
+    finally:
+        if config.save_video:
+            safe_model = config.model.replace("/", "_")
+            video_name = f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_s{seed}.mp4"
+            harness.save_video(Path(__file__).parent / "outputs" / video_name)
+        harness.close()
+
+    return EpisodeResult(
+        env_name=config.env_name,
+        obs_mode=config.obs_mode,
+        control_mode=config.control_mode,
+        model=config.model,
+        seed=seed,
+        success=bool(obs["success"]),
+        turns=turns,
+        sim_steps=harness.sim_steps,
+        wall_clock_s=round(time.perf_counter() - t0 - total_retry_sleep_s, 3),
+        input_tokens=total_in_tokens,
+        output_tokens=total_out_tokens,
+        estimated_cost_usd=estimate_cost_usd(config.model, total_in_tokens, total_out_tokens),
+    )
+
+
 def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
     """Run one seeded episode and return structured metrics (success, time, tokens, cost)."""
+    if config.model.startswith(tuple(OPENAI_COMPAT_PROVIDERS)):
+        return _run_openai_compat_episode(config, seed=seed)
+
     client = genai.Client()
     harness = RobotHarness(
         env_name=config.env_name,
@@ -187,7 +347,10 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
                 input=next_input,
                 tools=get_tools(config.control_mode),
                 system_instruction=build_system_instruction(config),
-                generation_config={"thinking_level": config.thinking_level},
+                generation_config={
+                    "thinking_level": config.thinking_level,
+                    "temperature": config.temperature,
+                },
                 previous_interaction_id=prev_id,
             )
             total_retry_sleep_s += slept_s
