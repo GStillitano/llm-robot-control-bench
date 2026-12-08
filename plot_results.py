@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import sys
 
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -78,40 +80,43 @@ def aggregate(records: list[dict]) -> list[dict]:
 
 
 def plot_pareto(rows: list[dict], out_path: Path) -> None:
-    """Two-panel Pareto chart: Success Rate vs. Wall-Clock Time and vs. Cost ($)."""
+    """Two-panel Pareto chart (log x-axis): Success Rate vs. Wall-Clock Time and vs. Cost ($)."""
     text_rows = [r for r in rows if r["obs"] == "text"]
     if not text_rows:
         return
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
     for ax, x_key, x_label in [
-        (axes[0], "time", "Avg Wall-Clock Time (s)  [lower is faster]"),
-        (axes[1], "cost", "Avg Estimated Cost (USD)  [lower is cheaper]"),
+        (axes[0], "time", "Avg Wall-Clock Time (s, log scale)  [lower is faster]"),
+        (axes[1], "cost", "Avg Estimated Cost (USD, log scale)  [lower is cheaper]"),
     ]:
         for r in text_rows:
             color = CTRL_COLORS.get(r["ctrl"], "#555555")
             marker = MODEL_MARKERS.get(r["model"], "o")
+            is_stack = r["env"] == "Stack"
             ax.scatter(
-                r[x_key],
-                r["sr"],
-                c=color,
+                max(r[x_key], 1e-6),
+                r["sr"] + (1.8 if is_stack else -1.8),  # tiny jitter so Lift/Stack don't hide each other
+                facecolors="none" if is_stack else color,
+                edgecolors=color,
                 marker=marker,
-                s=110,
-                alpha=0.88,
-                edgecolors="white",
-                linewidths=0.8,
+                s=115,
+                linewidths=1.8 if is_stack else 1.0,
+                alpha=0.92,
             )
-            label = f"{SHORT_NAMES.get(r['model'], r['model'])}\n({r['env'][0]}/{r['ctrl'][0]})"
-            ax.annotate(label, (r[x_key], r["sr"]), fontsize=7, xytext=(5, 4), textcoords="offset points")
 
+        ax.set_xscale("log")
         ax.set_xlabel(x_label, fontsize=10)
-        ax.grid(True, linestyle="--", alpha=0.35)
-        ax.set_ylim(-5, 110)
+        ax.grid(True, which="both", linestyle="--", alpha=0.3)
+        ax.set_ylim(-8, 112)
 
     axes[0].set_ylabel("Task Success Rate (%)", fontsize=10)
-    fig.suptitle("Efficiency Pareto Frontier (Text State: Lift & Stack)", fontsize=12, fontweight="bold")
+    fig.suptitle(
+        "Efficiency Pareto Frontier — Text State (Filled = Lift, Hollow = Stack)",
+        fontsize=12,
+        fontweight="bold",
+    )
 
-    # Legend for control modes (colors) + models (markers)
     ctrl_handles = [
         plt.Line2D([0], [0], marker="o", color="w", markerfacecolor=c, markersize=9, label=f"control: {k}")
         for k, c in CTRL_COLORS.items()
@@ -121,7 +126,7 @@ def plot_pareto(rows: list[dict], out_path: Path) -> None:
         for k, m in MODEL_MARKERS.items()
     ]
     fig.legend(handles=ctrl_handles + model_handles, loc="lower center", ncol=4, frameon=False, fontsize=8.5)
-    plt.tight_layout(rect=[0, 0.12, 1, 0.94])
+    plt.tight_layout(rect=[0, 0.13, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=180)
     plt.close(fig)
@@ -169,6 +174,59 @@ def plot_control_bars(rows: list[dict], out_path: Path) -> None:
     print(f"Saved {out_path}")
 
 
+def plot_text_vs_vision(rows: list[dict], out_path: Path) -> None:
+    """Compare text vs. vision observation modes on gemini-3.5-flash-lite."""
+    gem_rows = [r for r in rows if r["model"] == "gemini-3.5-flash-lite"]
+    if not gem_rows:
+        return
+
+    labels = []
+    text_sr, vis_sr = [], []
+    text_cost, vis_cost = [], []
+    for env in ["Lift", "Stack"]:
+        for ctrl in ["direct", "keypose", "skills"]:
+            t_match = [r for r in gem_rows if r["env"] == env and r["ctrl"] == ctrl and r["obs"] == "text"]
+            v_match = [r for r in gem_rows if r["env"] == env and r["ctrl"] == ctrl and r["obs"] == "vision"]
+            if t_match and v_match:
+                labels.append(f"{env}\n{ctrl}")
+                text_sr.append(t_match[0]["sr"])
+                vis_sr.append(v_match[0]["sr"])
+                text_cost.append(max(t_match[0]["cost"], 1e-6))
+                vis_cost.append(max(v_match[0]["cost"], 1e-6))
+
+    if not labels:
+        return
+
+    x = np.arange(len(labels))
+    width = 0.36
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.4))
+
+    axes[0].bar(x - width / 2, text_sr, width, label="text (3D state)", color="#2a9d8f")
+    axes[0].bar(x + width / 2, vis_sr, width, label="vision (front + wrist RGB)", color="#e76f51")
+    axes[0].set_title("Success Rate: Text vs. Vision (gemini-3.5-flash-lite)")
+    axes[0].set_ylabel("Success Rate (%)")
+    axes[0].set_ylim(0, 115)
+
+    axes[1].bar(x - width / 2, text_cost, width, label="text (3D state)", color="#2a9d8f")
+    axes[1].bar(x + width / 2, vis_cost, width, label="vision (front + wrist RGB)", color="#e76f51")
+    axes[1].set_yscale("log")
+    axes[1].set_ylim(1e-4, 0.15)
+    axes[1].set_title("Avg Cost per Episode (log scale): Text vs. Vision")
+    axes[1].set_ylabel("Estimated Cost (USD, log scale)")
+
+    for ax in axes:
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels, fontsize=8.5)
+        ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+        ax.legend(fontsize=8.5)
+
+    plt.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Saved {out_path}")
+
+
 def print_markdown_table(rows: list[dict]) -> None:
     print("\n| Task | Obs Mode | Control Mode | Model | Success Rate | Avg Turns | Avg Wall-Clock (s) | Avg Tokens | Avg Cost ($) |")
     print("| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |")
@@ -190,3 +248,4 @@ if __name__ == "__main__":
     print_markdown_table(rows)
     plot_pareto(rows, ASSETS_DIR / "pareto_efficiency.png")
     plot_control_bars(rows, ASSETS_DIR / "control_ablation.png")
+    plot_text_vs_vision(rows, ASSETS_DIR / "text_vs_vision.png")
