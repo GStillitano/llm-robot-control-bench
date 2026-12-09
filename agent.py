@@ -47,11 +47,13 @@ def build_system_instruction(config: ExperimentConfig) -> str:
     control_hints = {
         "direct": (
             "Use `move_ee(dx, dy, dz)` for relative motions and `set_gripper('open'|'close')`. "
-            "Align above the object, descend to grasp height (z ~ 0.82), close gripper, and lift."
+            "Align directly above the object (z + 0.12), descend to the object's z height (e.g., z ~ 0.82 for cubes), "
+            "close the gripper, then lift/place."
         ),
         "keypose": (
             "Use `move_to_pose(x, y, z)` to move directly to sparse 3D keyposes and `set_gripper('open'|'close')`. "
-            "Move above the object first (z + 0.12), descend to grasp height, close gripper, then lift/place."
+            "Align directly above the object (z + 0.12), descend to the object's z height (e.g., z ~ 0.82 for cubes), "
+            "close the gripper, then lift/place."
         ),
         "skills": (
             "Use high-level skills `pick(x, y, z)` and `place(x, y, z)` with the object/target coordinates."
