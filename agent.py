@@ -239,8 +239,22 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
 
     tool_map = build_tool_map(harness, config.control_mode)
     openai_tools = get_openai_tools(config.control_mode)
+    # Groq's XML tool parser for Qwen3.8 strips negative signs on floats; use strict JSON mode instead.
+    use_json_tool_mode = prefix == "groq/" and "qwen" in model_id.lower()
+
+    system_prompt = build_system_instruction(config)
+    if use_json_tool_mode:
+        schema_text = json.dumps(get_tools(config.control_mode), indent=2)
+        system_prompt += (
+            "\n\nAvailable tools (JSON schemas):\n"
+            f"{schema_text}\n\n"
+            "Respond ONLY with a single JSON object of the form:\n"
+            '{"name": "<tool_name>", "arguments": {<arguments>}}\n'
+            "Use exact parameter names and preserve negative signs on all coordinates/deltas."
+        )
+
     messages: list[dict] = [
-        {"role": "system", "content": build_system_instruction(config)},
+        {"role": "system", "content": system_prompt},
         {
             "role": "user",
             "content": _obs_to_openai_user_content(
@@ -251,16 +265,19 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
 
     try:
         for _ in range(config.max_turns):
-            # Qwen3 reasoning models can corrupt tool XML tags at greedy temperature=0.0.
             temp = max(config.temperature, 0.2) if "qwen" in model_id.lower() else config.temperature
-            payload = {
+            payload: dict = {
                 "model": model_id,
                 "messages": messages,
-                "tools": openai_tools,
-                "tool_choice": "auto",
                 "temperature": temp,
                 "seed": seed,
             }
+            if use_json_tool_mode:
+                payload["response_format"] = {"type": "json_object"}
+            else:
+                payload["tools"] = openai_tools
+                payload["tool_choice"] = "auto"
+
             try:
                 data, slept_s = _openai_compat_chat(url, api_key, payload)
             except RuntimeError as exc:
@@ -281,6 +298,26 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
 
             msg = data["choices"][0]["message"]
             messages.append(msg)
+
+            if use_json_tool_mode:
+                raw_content = (msg.get("content") or "").strip()
+                try:
+                    parsed = json.loads(raw_content)
+                    fn_name = parsed["name"]
+                    args = parsed.get("arguments") or {}
+                    obs = tool_map[fn_name](**args)
+                    tool_text = json.dumps(
+                        harness.get_text_state()
+                        if config.obs_mode == "text"
+                        else {"eef_pos": obs["eef_pos"], "gripper": obs["gripper"], "success": obs["success"]}
+                    )
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    tool_text = f"Tool call error: {exc}"
+                if obs["success"] or harness.done:
+                    break
+                messages.append({"role": "user", "content": f"Tool result:\n{tool_text}"})
+                continue
+
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 break
