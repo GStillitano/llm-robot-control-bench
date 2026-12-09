@@ -43,12 +43,10 @@ All runs use deterministic per-seed MuJoCo/robosuite resets (`seed ∈ {0, 1, 2}
 | `gemini-3.5-flash-lite` | direct | 100% | 67% | **83%** (5/6) | 7.0 | 43.43 | $0.00351 |
 | `gemini-3.5-flash-lite` | keypose | 100% | 67% | **83%** (5/6) | 8.0 | 91.64 | $0.00362 |
 | `gpt-oss-20b` | direct | 100% | 33% | **67%** (4/6) | 7.3 | 6.37 | $0.00159 |
-| `qwen3.8-27b` | keypose | 67% | —\* | **67%** (2/3) | 8.0 | 11.91 | $0.00230 |
-| `qwen3.8-27b` | skills | 33% | —\* | **33%** (1/3) | 4.3 | 6.53 | $0.00096 |
 | `gpt-oss-120b` | keypose | 33% | 33% | **33%** (2/6) | 11.8 | 11.37 | $0.00338 |
+| `qwen3.8-27b` | keypose | 67% | 0% | **33%** (2/6) | 11.5 | 16.77 | $0.00382 |
+| `qwen3.8-27b` | skills | 33% | 0% | **17%** (1/6) | 5.2 | 9.50 | $0.00125 |
 | `qwen3.8-27b` | direct | 0% | 0% | **0%** (0/6) | 15.0 | 30.33 | $0.00523 |
-
-*\*`qwen3.8-27b` hit Groq’s 200k free-tier daily token limit on `Stack` (`keypose`/`skills`); those 6 quota-error episodes are excluded above and will be added once quota resets.*
 
 ### 2. Observation Modality: `text` vs. `vision` (`gemini-3.5-flash-lite`)
 
@@ -61,7 +59,7 @@ All runs use deterministic per-seed MuJoCo/robosuite resets (`seed ∈ {0, 1, 2}
 | skills | **100%** vs. 0% | **100%** vs. 33% | **975** vs. 27,458 | **$0.0004** vs. $0.0086 |
 
 <details>
-<summary>Full per-task results breakdown (28 configurations)</summary>
+<summary>Full per-task results breakdown (30 configurations, 90/90 episodes)</summary>
 
 | Task | Obs Mode | Control Mode | Model | Success Rate | Avg Turns | Avg Wall-Clock (s) | Avg Tokens | Avg Cost ($) |
 | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -85,9 +83,11 @@ All runs use deterministic per-seed MuJoCo/robosuite resets (`seed ∈ {0, 1, 2}
 | Stack | text | direct | `gpt-oss-120b` | 100% (3/3) | 7.3 | 6.96 | 9,792 | $0.00181 |
 | Stack | text | direct | `gemini-3.5-flash-lite` | 67% (2/3) | 9.7 | 65.26 | 16,356 | $0.00547 |
 | Stack | text | keypose | `gpt-oss-20b` | 100% (3/3) | 7.0 | 7.60 | 9,420 | $0.00087 |
+| Stack | text | keypose | `qwen3.8-27b` | 0% (0/3) | 15.0 | 21.63 | 25,084 | $0.00534 |
 | Stack | text | keypose | `gpt-oss-120b` | 33% (1/3) | 12.3 | 11.55 | 21,458 | $0.00374 |
 | Stack | text | keypose | `gemini-3.5-flash-lite` | 67% (2/3) | 9.7 | 146.99 | 14,470 | $0.00497 |
 | Stack | text | skills | `gpt-oss-20b` | 100% (3/3) | 2.0 | 1.99 | 1,568 | $0.00018 |
+| Stack | text | skills | `qwen3.8-27b` | 0% (0/3) | 6.0 | 12.48 | 7,042 | $0.00154 |
 | Stack | text | skills | `gpt-oss-120b` | 100% (3/3) | 2.0 | 2.31 | 1,593 | $0.00037 |
 | Stack | text | skills | `gemini-3.5-flash-lite` | 100% (3/3) | 2.0 | 29.58 | 1,423 | $0.00056 |
 | Stack | vision | direct | `gemini-3.5-flash-lite` | 0% (0/3) | 14.0 | 168.14 | 132,068 | $0.04038 |
