@@ -173,9 +173,13 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
     models = [m for m in MODEL_ORDER if any((m, c) in summary for c in CTRL_ORDER)]
     all_tasks = sorted({r["env_name"] for r in records if r["obs_mode"] == "text"})
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6), sharey=True)
+    all_srs = [summary[(m, c)]["sr"] for m in models for c in CTRL_ORDER if (m, c) in summary]
+    y_min = max(0, int(min(all_srs) // 10) * 10 - 8)
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.8), sharey=True)
     fill_styles = {"direct": "none", "keypose": "left", "skills": "full"}
-    sr_offsets = np.linspace(-1.4, 1.4, len(models))
+    # Vertical spread keeps tied 100% lines cleanly readable without overlapping markers.
+    sr_offsets = np.linspace(-1.8, 1.8, len(models))
 
     for ax, x_key, x_label in [
         (axes[0], "time", "Mean Wall-Clock Time (s, log scale)  [lower is faster]"),
@@ -194,27 +198,29 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
                     max(d[x_key], 1e-6),
                     d["sr"] + sr_offsets[idx_m],
                     marker="o",
-                    markersize=9.2,
+                    markersize=8.0,
                     color=color,
                     markerfacecolor=color if ctrl != "direct" else "white",
                     markerfacecoloralt="white",
                     fillstyle=fill_styles[ctrl],
-                    markeredgewidth=1.8,
+                    markeredgewidth=1.6,
                     zorder=3,
                 )
 
         ax.set_xscale("log")
         ax.set_xlabel(x_label, fontsize=9.5)
-        ax.set_ylim(-8, 112)
+        ax.set_ylim(y_min, 106)
         ax.grid(True, which="major", linestyle="--", alpha=0.35)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.xaxis.set_minor_formatter(mticker.NullFormatter())
 
-    # Clean, non-overlapping human-readable tick labels
+    # Clean, non-overlapping human-readable tick labels with generous margins
+    axes[0].set_xlim(1.0, 65.0)
     axes[0].set_xticks([1, 2, 5, 10, 20, 50])
     axes[0].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v)}s"))
-    axes[1].set_xticks([1e-4, 3e-4, 1e-3, 3e-3, 1e-2])
+    axes[1].set_xlim(8e-5, 6e-3)
+    axes[1].set_xticks([1e-4, 3e-4, 1e-3, 3e-3])
     axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"${v:g}"))
 
     axes[0].set_ylabel("Mean Task Success Rate (%)", fontsize=10)
