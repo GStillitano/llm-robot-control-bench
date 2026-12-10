@@ -12,6 +12,7 @@ import sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 import numpy as np
 
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -111,21 +112,33 @@ def plot_abstraction_scaling(records: list[dict], out_path: Path) -> None:
     models = [m for m in MODEL_ORDER if any((m, c) in summary for c in CTRL_ORDER)]
     extra = sorted({m for (m, _) in summary if m not in models})
     models.extend(extra)
+    all_tasks = sorted({r["env_name"] for r in records if r["obs_mode"] == "text"})
 
     fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
     x_pos = np.arange(len(CTRL_ORDER))
+    # Tiny vertical offsets so tied lines (e.g. 100% or 83%) remain individually visible.
+    sr_offsets = np.linspace(-1.4, 1.4, len(models))
+    markers = ["o", "s", "^", "D"]
 
-    for model in models:
+    for idx_m, model in enumerate(models):
         color = MODEL_COLORS.get(model, "#666666")
         label = SHORT_NAMES.get(model, model)
+        marker = markers[idx_m % len(markers)]
+        incomplete = any(
+            (model, c) in summary and len(summary[(model, c)]["tasks"]) < len(all_tasks)
+            for c in CTRL_ORDER
+        )
+        if incomplete:
+            label += "*"
         xs, srs, toks = [], [], []
         for idx, ctrl in enumerate(CTRL_ORDER):
             if (model, ctrl) in summary:
                 xs.append(idx)
-                srs.append(summary[(model, ctrl)]["sr"])
+                srs.append(summary[(model, ctrl)]["sr"] + sr_offsets[idx_m])
                 toks.append(summary[(model, ctrl)]["tokens"])
-        axes[0].plot(xs, srs, marker="o", linewidth=2.2, markersize=7.5, color=color, label=label)
-        axes[1].plot(xs, toks, marker="o", linewidth=2.2, markersize=7.5, color=color, label=label)
+        ls = "--" if incomplete else "-"
+        axes[0].plot(xs, srs, marker=marker, linestyle=ls, linewidth=2.1, markersize=7.2, color=color, label=label, alpha=0.92)
+        axes[1].plot(xs, toks, marker=marker, linestyle=ls, linewidth=2.1, markersize=7.2, color=color, label=label, alpha=0.92)
 
     axes[0].set_title("Success Rate vs. Control Abstraction", fontsize=11, fontweight="bold")
     axes[0].set_ylabel("Mean Success Rate (%)", fontsize=10)
@@ -134,11 +147,14 @@ def plot_abstraction_scaling(records: list[dict], out_path: Path) -> None:
     axes[1].set_title("Token Usage vs. Control Abstraction (log scale)", fontsize=11, fontweight="bold")
     axes[1].set_ylabel("Mean Tokens / Episode", fontsize=10)
     axes[1].set_yscale("log")
+    axes[1].set_yticks([500, 1000, 2000, 5000, 10000, 20000])
+    axes[1].yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
+    axes[1].yaxis.set_minor_formatter(mticker.NullFormatter())
 
     for ax in axes:
         ax.set_xticks(x_pos)
         ax.set_xticklabels(["direct\n(move_ee)", "keypose\n(move_to_pose)", "skills\n(pick / place)"], fontsize=9)
-        ax.grid(True, which="both", linestyle="--", alpha=0.3)
+        ax.grid(True, which="major", linestyle="--", alpha=0.35)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
@@ -155,27 +171,30 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
     """LLM-LIBERO Fig. 6 style: connected trajectory per model across direct -> keypose -> skills."""
     summary = aggregate_across_tasks(records, obs_mode="text")
     models = [m for m in MODEL_ORDER if any((m, c) in summary for c in CTRL_ORDER)]
+    all_tasks = sorted({r["env_name"] for r in records if r["obs_mode"] == "text"})
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.6), sharey=True)
     fill_styles = {"direct": "none", "keypose": "left", "skills": "full"}
+    sr_offsets = np.linspace(-1.4, 1.4, len(models))
 
     for ax, x_key, x_label in [
         (axes[0], "time", "Mean Wall-Clock Time (s, log scale)  [lower is faster]"),
         (axes[1], "cost", "Mean Cost per Episode (USD, log scale)  [lower is cheaper]"),
     ]:
-        for model in models:
+        for idx_m, model in enumerate(models):
             color = MODEL_COLORS.get(model, "#666666")
             pts = [(c, summary[(model, c)]) for c in CTRL_ORDER if (model, c) in summary]
+            incomplete = any(len(d["tasks"]) < len(all_tasks) for _, d in pts)
             xs = [max(d[x_key], 1e-6) for _, d in pts]
-            ys = [d["sr"] for _, d in pts]
+            ys = [d["sr"] + sr_offsets[idx_m] for _, d in pts]
 
-            ax.plot(xs, ys, color=color, linewidth=2.0, alpha=0.85, zorder=2)
+            ax.plot(xs, ys, color=color, linestyle="--" if incomplete else "-", linewidth=2.0, alpha=0.88, zorder=2)
             for ctrl, d in pts:
                 ax.plot(
                     max(d[x_key], 1e-6),
-                    d["sr"],
+                    d["sr"] + sr_offsets[idx_m],
                     marker="o",
-                    markersize=9.5,
+                    markersize=9.2,
                     color=color,
                     markerfacecolor=color if ctrl != "direct" else "white",
                     markerfacecoloralt="white",
@@ -187,9 +206,16 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
         ax.set_xscale("log")
         ax.set_xlabel(x_label, fontsize=9.5)
         ax.set_ylim(-8, 112)
-        ax.grid(True, which="both", linestyle="--", alpha=0.3)
+        ax.grid(True, which="major", linestyle="--", alpha=0.35)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
+        ax.xaxis.set_minor_formatter(mticker.NullFormatter())
+
+    # Clean, non-overlapping human-readable tick labels
+    axes[0].set_xticks([1, 2, 5, 10, 20, 50])
+    axes[0].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v)}s"))
+    axes[1].set_xticks([1e-4, 3e-4, 1e-3, 3e-3, 1e-2])
+    axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"${v:g}"))
 
     axes[0].set_ylabel("Mean Task Success Rate (%)", fontsize=10)
     fig.suptitle(
@@ -199,10 +225,13 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
     )
 
     # Clean two-part legend: colors = models, fill = control mode
-    model_handles = [
-        plt.Line2D([0], [0], color=MODEL_COLORS[m], linewidth=2.5, label=SHORT_NAMES[m])
-        for m in models
-    ]
+    model_handles = []
+    for m in models:
+        inc = any((m, c) in summary and len(summary[(m, c)]["tasks"]) < len(all_tasks) for c in CTRL_ORDER)
+        lbl = SHORT_NAMES[m] + ("*" if inc else "")
+        model_handles.append(
+            plt.Line2D([0], [0], color=MODEL_COLORS[m], linestyle="--" if inc else "-", linewidth=2.5, label=lbl)
+        )
     ctrl_handles = [
         plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="white", markersize=8.5, markeredgewidth=1.6, label="direct"),
         plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="#333", markerfacecoloralt="white", fillstyle="left", markersize=8.5, markeredgewidth=1.6, label="keypose"),
