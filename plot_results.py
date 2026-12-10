@@ -182,7 +182,7 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
     sr_offsets = np.linspace(-1.8, 1.8, len(models))
 
     for ax, x_key, x_label in [
-        (axes[0], "time", "Mean Wall-Clock Time (s, log scale)  [lower is faster]"),
+        (axes[0], "tokens", "Mean Tokens per Episode (log scale)  [lower is more efficient]"),
         (axes[1], "cost", "Mean Cost per Episode (USD, log scale)  [lower is cheaper]"),
     ]:
         for idx_m, model in enumerate(models):
@@ -216,16 +216,16 @@ def plot_cost_vs_success(records: list[dict], out_path: Path) -> None:
         ax.xaxis.set_minor_formatter(mticker.NullFormatter())
 
     # Clean, non-overlapping human-readable tick labels with generous margins
-    axes[0].set_xlim(1.0, 65.0)
-    axes[0].set_xticks([1, 2, 5, 10, 20, 50])
-    axes[0].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v)}s"))
+    axes[0].set_xlim(500, 25000)
+    axes[0].set_xticks([500, 1000, 2000, 5000, 10000, 20000])
+    axes[0].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v):,}"))
     axes[1].set_xlim(8e-5, 6e-3)
     axes[1].set_xticks([1e-4, 3e-4, 1e-3, 3e-3])
     axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"${v:g}"))
 
     axes[0].set_ylabel("Mean Task Success Rate (%)", fontsize=10)
     fig.suptitle(
-        "Success Rate vs. Time and Cost Across Control Modes (Text State)",
+        "Success Rate vs. Tokens and Cost Across Control Modes (Text State)",
         fontsize=12,
         fontweight="bold",
     )
