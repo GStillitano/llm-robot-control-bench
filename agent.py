@@ -250,7 +250,7 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
             f"{schema_text}\n\n"
             "Respond ONLY with a single JSON object of the form:\n"
             '{"name": "<tool_name>", "arguments": {<arguments>}}\n'
-            "Use exact parameter names and preserve negative signs on all coordinates/deltas."
+            "Use exact parameter names."
         )
 
     messages: list[dict] = [
@@ -297,7 +297,12 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
             total_out_tokens += int(usage.get("completion_tokens") or 0)
 
             msg = data["choices"][0]["message"]
-            messages.append(msg)
+            clean_msg: dict = {"role": msg.get("role", "assistant")}
+            if msg.get("content") is not None:
+                clean_msg["content"] = msg["content"]
+            if msg.get("tool_calls"):
+                clean_msg["tool_calls"] = msg["tool_calls"]
+            messages.append(clean_msg)
 
             if use_json_tool_mode:
                 raw_content = (msg.get("content") or "").strip()
