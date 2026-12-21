@@ -37,12 +37,12 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         active_params_b=27.8,
         supports_vision=True,
         backend="llama_server",
-        hf_repo="unsloth/Qwen3.8-27B-GGUF:Q4_K_M",
+        hf_repo="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M",
         ctx_size=12288,
         default_tool_mode="native",
         extra_server_args=("--reasoning-budget", "0"),
         notes=(
-            "Same model as the Groq API baseline & thesis implant proposal (~16.5-17.1 GB Q4_K_M + ~0.93 GB mmproj). "
+            "Same model as the Groq API baseline & thesis implant proposal (16.56 GB UD-Q4_K_M + 0.93 GB mmproj). "
             "3:1 Gated DeltaNet + full attention keeps KV cache small on 24 GB L4; ~14-17 tok/s decode."
         ),
     ),
@@ -67,10 +67,10 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         active_params_b=3.8,
         supports_vision=True,
         backend="llama_server",
-        hf_repo="ggml-org/gemma-4-26B-A4B-it-GGUF:Q4_K_M",
+        hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_M",
         ctx_size=16384,
         default_tool_mode="native",
-        notes="Multimodal Sparse MoE (~15-17 GB Q4_K_M; use -ctk q8_0 -ctv q8_0 on 24 GB L4).",
+        notes="Multimodal Sparse MoE (16.95 GB UD-Q4_K_M + 1.19 GB mmproj; use -ctk q8_0 -ctv q8_0 on 24 GB L4).",
     ),
     "looped-inkling2-mini": LocalModelPreset(
         preset_id="looped-inkling2-mini",
@@ -84,8 +84,8 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         ctx_size=12288,
         default_tool_mode="json",
         notes=(
-            "24 physical layers with middle 12 looped 3x (48 logical layers). "
-            "Use recent/Unsloth llama.cpp build (or vLLM) and json tool mode for stable parsing."
+            "24 physical layers with middle 12 looped 3x (48 logical layers; 16.61 GB UD-Q4_K_M + 0.64 GB mmproj). "
+            "Mainline llama.cpp (post-Nov 2026) supports inkling2 + indexed-bias FlashAttention."
         ),
     ),
     "hybrid-nemotron3-nano": LocalModelPreset(
@@ -96,11 +96,11 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         active_params_b=3.2,
         supports_vision=False,
         backend="llama_server",
-        hf_repo="unsloth/Nemotron-3-Nano-30B-A3B-GGUF:UD-Q4_K_M",
+        hf_repo="unsloth/Nemotron-3-Nano-30B-A3B-GGUF:IQ4_XS",
         ctx_size=12288,
         default_tool_mode="native",
         extra_server_args=("--reasoning-budget", "0"),
-        notes="Hybrid Mamba-2 SSM + Attention + MoE (~18-20 GB Q4_K_M; text mode recommended on 24 GB L4).",
+        notes="Hybrid Mamba-2 SSM + Attention + MoE (18.17 GB IQ4_XS fits 23 GiB L4; Q4_K_M is 24.57 GB and OOMs).",
     ),
     "looped-ouro-2.6b": LocalModelPreset(
         preset_id="looped-ouro-2.6b",
