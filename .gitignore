@@ -18,6 +18,7 @@ results/
 
 # Local reports
 *.pdf
+L4_EXPERIMENTS.md
 
 # Secrets
 .env
