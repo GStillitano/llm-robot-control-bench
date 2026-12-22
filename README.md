@@ -1,6 +1,6 @@
-# Efficient LLM Control Stack for Robot Manipulation
+# Multi-Architecture & Multimodal LLM Control Benchmark
 
-A reproducible MuJoCo / `robosuite` benchmark evaluating **LLM-driven robot manipulation** on a Franka Panda arm with a parallel gripper, measuring **task success alongside turns, token usage, estimated API cost, and wall-clock latency**.
+A reproducible MuJoCo / `robosuite` benchmark evaluating **open-weights LLMs and VLMs** on Franka Panda manipulation tasks. By self-hosting matched-VRAM architectures (~16–18 GB Q4) on the exact same **NVIDIA L4 (24 GB)** via `llama-server` (with CPU `osmesa` rendering), this benchmark isolates pure model behavior and measures **success rate alongside turns, LLM latency, decode throughput (`tok/s`), token usage, and peak VRAM**.
 
 | Lift (`text` + `skills`, 1 turn) | Stack (`text` + `skills`, 2 turns) |
 | :---: | :---: |
@@ -10,122 +10,126 @@ A reproducible MuJoCo / `robosuite` benchmark evaluating **LLM-driven robot mani
 
 ---
 
-## Experimental Axes
+## Benchmark Design
 
-General-purpose LLMs can control robots without robot-specific training, but streaming raw camera images for dense step-by-step control is slow and expensive. This benchmark ablates three axes across single-step (**`Lift`**) and multi-step pick-and-place (**`Stack`**) tasks:
+All runs use deterministic per-seed MuJoCo resets and `temperature = 0.0` across four controlled dimensions (**201 clean non-error L4 episodes total**):
 
-1. **Observation Modality**: structured 3D **`text`** state vs. multi-view **`vision`** (front + wrist RGB).
-2. **Control Abstraction**:
-   - **`direct`**: relative end-effector deltas (`move_ee(dx, dy, dz)`) + `set_gripper`
-   - **`keypose`**: sparse absolute 3D target poses (`move_to_pose(x, y, z)`) + `set_gripper` (OSC/IK-backed)
-   - **`skills`**: high-level manipulation primitives (`pick(x, y, z)`, `place(x, y, z)`)
-3. **Model Size & Family**: open-weights models (`gpt-oss-20b`, `qwen3.8-27b`, `gpt-oss-120b` via Groq) vs. `gemini-3.5-flash-lite` (Gemini Interactions API).
+- **Tasks:** `Lift` (single-step cube grasp), `Stack` (two-cube stacking), and `PickPlaceCan` (wide-workspace can grasp and bin placement). A 4-DOF `NutAssemblyRound` environment is also included and oracle-verified.
+- **Observation Modes:**
+  - `text`: oracle 3D object coordinates + robot proprioception.
+  - `vision`: front + wrist RGB images + proprioception (no 3D object coordinates).
+  - `vision_tools`: front + wrist RGB + proprioception + a calibrated MuJoCo RGB-D + segmentation tool, `get_object_position(object_name)` (2.2–6.8 mm 3D localization accuracy).
+- **Control Abstractions:** `direct` (`move_ee`), `keypose` (`move_to_pose`), and `skills` (`pick`, `place`).
+- **Self-Hosted Architectures (NVIDIA L4, Q4):**
+  - **Dense:** `Qwen3.8-27B` (27.8B active, 3:1 Gated DeltaNet + attention, multimodal, `native` tool calls)
+  - **Sparse MoE:** `Gemma-4-26B-A4B` (25.2B / 3.8B active, multimodal, `native` tool calls)
+  - **Looped Sparse MoE:** `Inkling-2-Mini` (26.4B / 3.4B active, middle 12 layers looped 3×, multimodal, single-tool `json` mode)
+  - **Hybrid SSM + MoE:** `Nemotron-3-Nano-30B-A3B` (31.6B / 3.2B active, Mamba-2 + MoE, text-only, `native` tool calls)
 
 ---
 
-## Results Summary (`N = 3` Paired Seeds per Task — 90/90 Clean Runs)
+## Experiment 1: Architecture Scaling Across Control Levels (`text`, 72 Runs)
 
-All runs use deterministic per-seed MuJoCo/robosuite resets (`seed ∈ {0, 1, 2}`), `temperature = 0.0` (`0.2` for Qwen3), and exclude client-side HTTP 429/503 retry sleep from wall-clock latency. Because Groq’s native XML tool parser for `qwen/qwen3.8-27b` strips negative signs on float arguments, Qwen runs in strict JSON object mode (`response_format={"type": "json_object"}`) with the identical tool schemas.
+Evaluates all four architectures on `Lift` and `Stack` across `direct`, `keypose`, and `skills` (`N = 3` paired seeds, 15-turn cap, `--no-mmproj`). Note: `Qwen3.8` and `Nemotron` ran non-thinking while `Inkling` and `Gemma-4` ran with default thinking enabled; Experiment 2 removes this asymmetry.
 
-### 1. Control Abstraction & Model Size (`text` State)
-
-![Control Abstraction Scaling](assets/abstraction_scaling.png)
-
-![Success Rate vs Tokens and Cost](assets/cost_vs_success.png)
-
-| Model | Control | Lift | Stack | Avg SR | Avg Turns | Avg Time (s)\* | Avg Cost ($) |
+| Model | Architecture | Overall SR | Avg Turns | Avg LLM (s) | Decode (`tok/s`) | Avg Out Tok | Peak VRAM (MB) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gpt-oss-20b` | skills | 100% | 100% | **100%** (6/6) | **1.5** | **1.43** | **$0.00012** |
-| `gpt-oss-120b` | skills | 100% | 100% | **100%** (6/6) | **1.5** | 1.75 | $0.00026 |
-| `qwen3.8-27b` | skills | 100% | 100% | **100%** (6/6) | **1.5** | 2.08 | $0.00027 |
-| `gemini-3.5-flash-lite` | skills | 100% | 100% | **100%** (6/6) | **1.5** | 16.00 | $0.00039 |
-| `gpt-oss-20b` | keypose | 100% | 100% | **100%** (6/6) | 5.3 | 3.81 | $0.00059 |
-| `gpt-oss-120b` | keypose | 100% | 100% | **100%** (6/6) | 5.5 | 4.74 | $0.00109 |
-| `gemini-3.5-flash-lite` | keypose | 100% | 100% | **100%** (6/6) | 5.5 | 24.83 | $0.00203 |
-| `gpt-oss-120b` | direct | 67% | 100% | **83%** (5/6) | 7.8 | 7.30 | $0.00195 |
-| `qwen3.8-27b` | direct | 100% | 67% | **83%** (5/6) | 8.8 | 8.41 | $0.00270 |
-| `gemini-3.5-flash-lite` | direct | 100% | 67% | **83%** (5/6) | 7.0 | 43.43 | $0.00351 |
-| `gpt-oss-20b` | direct | 100% | 33% | **67%** (4/6) | 7.3 | 6.37 | $0.00159 |
-| `qwen3.8-27b` | keypose | 100% | 33% | **67%** (4/6) | 8.2 | 6.64 | $0.00252 |
+| `Inkling-2-Mini` | Looped Sparse MoE | **100.0%** (18/18) | **4.78** | 40.06 | 39.7 | 1,630 | 16,528 |
+| `Qwen3.8-27B` | Dense (DeltaNet) | **94.4%** (17/18) | 5.78 | 23.93 | 13.2 | **318** | **16,196** |
+| `Gemma-4-26B-A4B` | Sparse MoE | 72.2% (13/18) | 6.78 | 61.60 | 51.8 | 3,245 | 17,242 |
+| `Nemotron-3-Nano` | Hybrid SSM + MoE | 44.4% (8/18) | 9.17 | **7.16** | **67.5** | 496 | 17,714 |
 
-*\*Wall-clock time includes provider-specific serving infrastructure (Groq LPU vs. Gemini Free-Tier server queuing); plots above use provider-independent **Tokens** and **Estimated Cost** for fair cross-provider comparison.*
+![Control Abstraction Scaling on L4](assets/l4/abstraction_scaling.png)
 
-### 2. Observation Modality: `text` vs. `vision` (`gemini-3.5-flash-lite`)
+![Success Rate vs Tokens and Latency on L4](assets/l4/latency_vs_success.png)
 
-![Text vs Vision Comparison](assets/text_vs_vision.png)
+- **Skills equalize accuracy and expose hardware speed:** All four models reach **100% (6/6)** on `skills`, with `Nemotron-3-Nano` averaging **1.27 s** LLM latency (`0.87 s` on `Lift`, `1.67 s` on `Stack`)—over 5× faster than dense `Qwen3.8-27B` (`6.95 s`).
+- **Decode speed scales inversely with active parameters:** `Qwen3.8` (`13.2 tok/s`) < `Inkling` (`39.7 tok/s`) < `Gemma-4` (`51.8 tok/s`) < `Nemotron` (`67.5 tok/s`).
+- **Low-level control separates architectures:** Only `Inkling-2-Mini` reached **100% (18/18)** including `Stack | direct`. Self-hosting `Qwen3.8-27B` also lifted `Stack | keypose` from **33%** (earlier Groq API run) to **100%**, confirming the earlier drop was a remote tool-parser bug.
 
-| Control | Lift (`text` vs. `vision`) | Stack (`text` vs. `vision`) | Avg Tokens (`text` vs. `vision`) | Avg Cost (`text` vs. `vision`) |
-| :--- | :---: | :---: | :---: | :---: |
-| direct | **100%** vs. 33% | **67%** vs. 0% | 10,325 vs. 121,866 | $0.0035 vs. $0.0373 |
-| keypose | **100%** vs. 33% | **100%** vs. 0% | 5,599 vs. 136,031 | $0.0020 vs. $0.0417 |
-| skills | **100%** vs. 0% | **100%** vs. 33% | **975** vs. 27,458 | **$0.0004** vs. $0.0086 |
+---
+
+## Experiment 2: Multimodal Thinking-ON Benchmark (129 Runs)
+
+Evaluates the three multimodal models with **Thinking ON** and vision projectors loaded on L4 across `Stack` and `PickPlaceCan`:
+- **Core sweep (`N = 5`, 120 runs):** `text` vs. `vision_tools`, `keypose` + `skills`, 14-turn cap, 2,048 max tokens.
+- **Raw `vision` baseline (`N = 3`, 9 runs):** `Stack | skills`, 6-turn cap, 1,024 max tokens.
+
+### Overall Core Summary (40 Episodes per Model)
+
+| Model (Thinking ON) | Architecture | Overall SR | Avg Turns | Avg LLM (s) | Decode (`tok/s`) | Avg In / Out Tok | Peak VRAM (MB) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: | ---: |
+| `Inkling-2-Mini` | Looped Sparse MoE | **87.5%** (35/40) | 6.90 | 54.8 | 38.5 | 13,094 / 2,140 | **17,298** |
+| `Qwen3.8-27B` | Dense (DeltaNet) | **87.5%** (35/40) | **6.78** | 131.5 | 14.4 | 13,851 / **1,886** | 17,408 |
+| `Gemma-4-26B-A4B` | Sparse MoE | 75.0% (30/40) | 7.28 | **48.2** | **50.5** | **10,936** / 2,445 | 18,558 |
+
+### Modality × Control Breakdown (`Stack` + `PickPlaceCan`)
+
+| Obs Mode | Control | Model | Success Rate | Avg Turns | Perc Calls | Avg LLM (s) | Avg Total Tok |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `vision` *(Stack)* | `skills` | `Qwen3.8-27B` | **0%** (0/3) | 1.0 | 0.0 | 69.7 | 2,009 |
+| `vision` *(Stack)* | `skills` | `Inkling-2-Mini` | **0%** (0/3) | 6.0 | 0.0 | 146.2 | 12,978 |
+| `vision` *(Stack)* | `skills` | `Gemma-4-26B-A4B` | **0%** (0/3) | 3.0 | 0.0 | 38.7 | 4,704 |
+| `vision_tools` | `skills` | `Qwen3.8-27B` | **100%** (10/10) | **3.3** | **2.1** | 91.1 | **6,244** |
+| `vision_tools` | `skills` | `Inkling-2-Mini` | **100%** (10/10) | 4.5 | 2.3 | 35.1 | 8,599 |
+| `vision_tools` | `skills` | `Gemma-4-26B-A4B` | 90% (9/10) | 5.0 | 2.3 | **34.4** | 8,227 |
+| `text` *(oracle)* | `skills` | `Qwen3.8-27B` | **100%** (10/10) | **2.0** | 0.0 | 56.3 | 2,860 |
+| `text` *(oracle)* | `skills` | `Inkling-2-Mini` | **100%** (10/10) | **2.0** | 0.0 | 36.8 | 3,763 |
+| `text` *(oracle)* | `skills` | `Gemma-4-26B-A4B` | **100%** (10/10) | **2.0** | 0.0 | **17.1** | **2,367** |
+| `vision_tools` | `keypose` | `Qwen3.8-27B` | **90%** (9/10) | **10.5** | 2.2 | 185.6 | 30,181 |
+| `vision_tools` | `keypose` | `Gemma-4-26B-A4B` | 60% (6/10) | **10.5** | **2.1** | **70.6** | **22,475** |
+| `vision_tools` | `keypose` | `Inkling-2-Mini` | 50% (5/10) | 12.0 | 2.8 | 91.6 | 31,706 |
+| `text` *(oracle)* | `keypose` | `Inkling-2-Mini` | **100%** (10/10) | **9.1** | 0.0 | **55.6** | **16,871** |
+| `text` *(oracle)* | `keypose` | `Qwen3.8-27B` | 60% (6/10) | 11.3 | 0.0 | 192.9 | 23,664 |
+| `text` *(oracle)* | `keypose` | `Gemma-4-26B-A4B` | 50% (5/10) | 11.6 | 0.0 | 70.6 | 20,454 |
+
+![Modality Comparison and Latency Pareto on L4](assets/l4_v2/modality_comparison.png)
+
+![Thinking-ON Text Pareto on L4](assets/l4_v2/latency_vs_success.png)
+
+### Key Takeaways
+
+1. **Calibrated 3D perception resolves raw vision failure at a clear turn/token cost:** Raw RGB `vision` scores **0% (0/9)** across all three VLMs. Adding calibrated RGB-D `get_object_position()` lifts `skills` success from **0% → 97% (29/30)**, while adding **+1.3 to +3.0 turns**, **+2.1–2.3 perception calls**, and **2.2–3.5× total tokens** relative to oracle `text`.
+2. **Looped MoE matches Dense accuracy at 2.4× lower latency:** `Inkling-2-Mini` ties `Qwen3.8-27B` at **87.5% (35/40)** overall (`54.8 s` vs. `131.5 s`) and reaches **100% (10/10)** on `text | keypose`.
+3. **Visual feedback and parallel tool calling favor `Qwen3.8-27B` under `vision_tools` (95% = 19/20):** Its `keypose` SR rose from **60% (`text`) → 90% (`vision_tools`)**, and parallel tool calls saved 1–2 turns over `Inkling-2-Mini`'s single-tool JSON mode (which caused all 5 of `Inkling`'s failures on `Stack | vision_tools | keypose` by hitting the 14-turn cap).
+4. **Unconstrained thinking can hurt simple waypoint planning:** Enabling Thinking ON dropped `Qwen3.8-27B` on `Stack | text | keypose` from **100% (3/3, 7.0 turns, 28.1 s, 371 out-tok)** in Experiment 1 to **40% (2/5, 13.0 turns, 262.4 s, 3,810 out-tok)** in Experiment 2.
+
+---
 
 <details>
-<summary>Full per-task results breakdown (30 configurations, 90/90 episodes)</summary>
+<summary>Earlier Cloud-API Baseline (Groq + Gemini, <code>Lift</code> + <code>Stack</code>, 90/90 Runs)</summary>
 
-| Task | Obs Mode | Control Mode | Model | Success Rate | Avg Turns | Avg Wall-Clock (s) | Avg Tokens | Avg Cost ($) |
-| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| Lift | text | direct | `gpt-oss-20b` | 100% (3/3) | 4.7 | 3.31 | 4,869 | $0.00048 |
-| Lift | text | direct | `qwen3.8-27b` | 100% (3/3) | 5.3 | 4.36 | 5,368 | $0.00115 |
-| Lift | text | direct | `gpt-oss-120b` | 67% (2/3) | 8.3 | 7.65 | 11,657 | $0.00210 |
-| Lift | text | direct | `gemini-3.5-flash-lite` | 100% (3/3) | 4.3 | 21.59 | 4,293 | $0.00155 |
-| Lift | text | keypose | `gpt-oss-20b` | 100% (3/3) | 4.0 | 2.63 | 3,382 | $0.00033 |
-| Lift | text | keypose | `qwen3.8-27b` | 100% (3/3) | 4.0 | 3.24 | 3,631 | $0.00078 |
-| Lift | text | keypose | `gpt-oss-120b` | 100% (3/3) | 4.0 | 3.90 | 3,240 | $0.00062 |
-| Lift | text | keypose | `gemini-3.5-flash-lite` | 100% (3/3) | 4.3 | 9.70 | 3,487 | $0.00132 |
-| Lift | text | skills | `gpt-oss-20b` | 100% (3/3) | 1.0 | 0.86 | 536 | $0.00006 |
-| Lift | text | skills | `qwen3.8-27b` | 100% (3/3) | 1.0 | 1.97 | 750 | $0.00017 |
-| Lift | text | skills | `gpt-oss-120b` | 100% (3/3) | 1.0 | 1.19 | 620 | $0.00016 |
-| Lift | text | skills | `gemini-3.5-flash-lite` | 100% (3/3) | 1.0 | 2.43 | 526 | $0.00023 |
-| Lift | vision | direct | `gemini-3.5-flash-lite` | 33% (1/3) | 12.3 | 108.68 | 111,665 | $0.03414 |
-| Lift | vision | keypose | `gemini-3.5-flash-lite` | 33% (1/3) | 13.3 | 133.79 | 123,039 | $0.03771 |
-| Lift | vision | skills | `gemini-3.5-flash-lite` | 0% (0/3) | 6.3 | 69.39 | 31,615 | $0.00987 |
-| Stack | text | direct | `gpt-oss-20b` | 33% (1/3) | 10.0 | 9.44 | 27,425 | $0.00270 |
-| Stack | text | direct | `qwen3.8-27b` | 67% (2/3) | 12.3 | 12.46 | 20,375 | $0.00425 |
-| Stack | text | direct | `gpt-oss-120b` | 100% (3/3) | 7.3 | 6.96 | 9,792 | $0.00181 |
-| Stack | text | direct | `gemini-3.5-flash-lite` | 67% (2/3) | 9.7 | 65.26 | 16,356 | $0.00547 |
-| Stack | text | keypose | `gpt-oss-20b` | 100% (3/3) | 6.7 | 4.98 | 9,153 | $0.00085 |
-| Stack | text | keypose | `qwen3.8-27b` | 33% (1/3) | 12.3 | 10.04 | 20,478 | $0.00427 |
-| Stack | text | keypose | `gpt-oss-120b` | 100% (3/3) | 7.0 | 5.58 | 8,525 | $0.00155 |
-| Stack | text | keypose | `gemini-3.5-flash-lite` | 100% (3/3) | 6.7 | 39.95 | 7,712 | $0.00274 |
-| Stack | text | skills | `gpt-oss-20b` | 100% (3/3) | 2.0 | 1.99 | 1,568 | $0.00018 |
-| Stack | text | skills | `qwen3.8-27b` | 100% (3/3) | 2.0 | 2.19 | 1,715 | $0.00037 |
-| Stack | text | skills | `gpt-oss-120b` | 100% (3/3) | 2.0 | 2.31 | 1,593 | $0.00037 |
-| Stack | text | skills | `gemini-3.5-flash-lite` | 100% (3/3) | 2.0 | 29.58 | 1,423 | $0.00056 |
-| Stack | vision | direct | `gemini-3.5-flash-lite` | 0% (0/3) | 14.0 | 168.14 | 132,068 | $0.04038 |
-| Stack | vision | keypose | `gemini-3.5-flash-lite` | 0% (0/3) | 15.0 | 236.06 | 149,023 | $0.04561 |
-| Stack | vision | skills | `gemini-3.5-flash-lite` | 33% (1/3) | 5.0 | 44.33 | 23,302 | $0.00731 |
+Before self-hosting on L4, we benchmarked `gpt-oss-20b`, `qwen3.8-27b`, `gpt-oss-120b` (Groq) and `gemini-3.5-flash-lite` (Gemini API) on `Lift` + `Stack` (`N = 3`).
+
+![API Control Abstraction Scaling](assets/abstraction_scaling.png)
+
+![API Success Rate vs Tokens and Cost](assets/cost_vs_success.png)
+
+![API Text vs Vision](assets/text_vs_vision.png)
+
+- On `text | skills`, all four API models reached **100% (6/6)** in 1.5 avg turns (`$0.00012–$0.00039`/ep), cutting tokens 10–15× vs. `direct`.
+- On `gemini-3.5-flash-lite`, raw `vision` increased tokens 12–28× and cost 11–22× while dropping `Stack` SR to 0–33%.
+- Groq's native XML tool parser stripped minus signs on `qwen/qwen3.8-27b`; switching to JSON mode restored `skills` to 100%, and self-hosting on L4 later restored `Stack | keypose` from 33% to 100%.
 
 </details>
 
 ---
 
-## Key Takeaways
-
-1. **Higher control abstractions cut cost & tokens by an order of magnitude while hitting 100% success.**  
-   All four models reach **100% (6/6)** under `skills` (`1.5` avg turns, `~1,000–1,200` tokens, `\$0.00012–\$0.00039`), cutting token usage **10–15×** vs. `direct` and **5×** vs. `keypose`.
-2. **Model size matters for low-level multi-step control, not once skills are provided.**  
-   On `Stack | direct`, success scales monotonically with open-weights size: **`gpt-oss-20b` (33%) < `qwen3.8-27b` (67%) < `gpt-oss-120b` (100%)**. Under `keypose` and `skills`, `gpt-oss-20b` reaches **100% (6/6)** at the lowest dollar cost (`\$0.00012`), while `gemini-3.5-flash-lite` is the most **token-efficient** model overall (`975` avg tokens on `skills`).
-3. **Structured 3D `text` state beats raw RGB `vision` by 1–2 orders of magnitude.**  
-   Streaming images every turn increases token usage **12–28×** and cost **11–22×** while collapsing success rates (and `vision + skills` scores `0%` on `Lift` because uncalibrated RGB frames cannot directly supply millimeter-accurate 3D `(x, y, z)` targets).
-4. **Serving-layer tool parsing can silently break robot control.**  
-   During evaluation, Groq’s native XML tool parser for `qwen/qwen3.8-27b` silently stripped `-` signs from negative coordinates (e.g., `-0.03` → `+0.03`), dropping Qwen to `0%` on `Stack`. Switching Qwen to strict JSON mode immediately restored it to **100%** on `Lift` and `Stack | skills`.
-
----
-
-## Project Structure
+## Repository Structure
 
 ```
 rua_sandbox/
-├── config.py        # ExperimentConfig, EpisodeResult, task goals, pricing table
-├── harness.py       # RobotHarness (seeded MuJoCo/robosuite bridge: direct, keypose, skills)
-├── tools.py         # Tool schemas (Gemini Interactions + OpenAI Chat Completions)
-├── agent.py         # Closed-loop agent (Gemini, Groq, OpenRouter, Ollama) with retry & cost tracking
-├── benchmark.py     # Multi-seed sweep runner with incremental JSON checkpointing
-├── plot_results.py  # Merges results/*.json into compact tables and summary plots
-├── test_harness.py  # Zero-API unit tests for seeded determinism and physics skills
-├── assets/          # Rollout GIFs and benchmark plots
-└── requirements.txt
+├── config.py                # ExperimentConfig, EpisodeResult, local L4 model presets, task goals
+├── harness.py               # RobotHarness (seeded MuJoCo/robosuite bridge, 4-DOF yaw, RGB-D perception)
+├── tools.py                 # Tool schemas (direct, keypose, skills, get_object_position)
+├── agent.py                 # Closed-loop agent (local llama-server, vLLM, HF, Gemini, Groq, OpenRouter)
+├── benchmark.py             # Multi-seed sweep runner with incremental JSON checkpointing
+├── serve_local.py           # llama-server lifecycle manager & preset registry
+├── run_l4_sweep.py          # Sequential single-GPU sweep runner (loads/unloads one model at a time)
+├── plot_results.py          # Aggregates results/*.json into compact tables and PNG figures
+├── test_harness.py          # Zero-API unit tests (determinism, physics skills, RGB-D, JSON parsing)
+├── colab_l4_benchmark.ipynb # End-to-end Google Colab L4 notebook
+└── assets/                  # Rollout GIFs and benchmark plots
 ```
 
 ## Setup & Reproduction
@@ -134,21 +138,22 @@ rua_sandbox/
 python3.11 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 1. Verify seeded determinism & physics skills (no API key required)
-.venv/bin/python test_harness.py
+# 1. Verify deterministic physics, RGB-D projection, and tool parsing (no GPU/API needed)
+MUJOCO_GL=osmesa .venv/bin/python test_harness.py
 
-# 2. Export API key(s)
-export GEMINI_API_KEY="your-gemini-key"
-export GROQ_API_KEY="your-groq-key"
+# 2. Run the multimodal L4 sweep (see colab_l4_benchmark.ipynb for Colab setup)
+MUJOCO_GL=osmesa python3 run_l4_sweep.py \
+  --llama-server-bin /content/llama.cpp/build/bin/llama-server \
+  --port 18080 \
+  --presets dense-qwen3.8-27b moe-gemma4-26b-a4b looped-inkling2-mini \
+  --envs Stack PickPlaceCan \
+  --obs-modes text vision_tools \
+  --control-modes keypose skills \
+  --episodes 5 \
+  --max-turns 14 \
+  --max-tokens 2048 \
+  --output results/l4_v2_clean.json
 
-# 3. Run multi-seed benchmark sweep
-.venv/bin/python benchmark.py \
-  --envs Lift Stack \
-  --obs-modes text \
-  --control-modes direct keypose skills \
-  --models groq/openai/gpt-oss-20b groq/qwen/qwen3.8-27b groq/openai/gpt-oss-120b gemini-3.5-flash-lite \
-  --episodes 3
-
-# 4. Generate compact tables & plots
-.venv/bin/python plot_results.py results/benchmark_*.json
+# 3. Generate tables and plots
+python3 plot_results.py results/l4_v2_clean.json results/l4_v2_raw_vision.json --out-dir assets/l4_v2
 ```
