@@ -135,6 +135,8 @@ def run_sweep(
                                 extra.append(f"{result.tokens_per_s:.1f}tok/s")
                             if result.peak_vram_mb is not None:
                                 extra.append(f"vram={result.peak_vram_mb:.0f}MB")
+                            if result.perception_calls:
+                                extra.append(f"perc={result.perception_calls}")
                             extra_str = f" | {' | '.join(extra)}" if extra else ""
                             print(
                                 f"[{env} | {obs_mode} | {control_mode} | {model}{loop_tag} | s{seed}] "
@@ -212,8 +214,8 @@ def save_results(results: list[EpisodeResult], output_path: Path | None = None) 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Benchmark efficient LLM robot control stacks.")
-    parser.add_argument("--envs", nargs="+", default=["Lift"], choices=["Lift", "Stack", "PickPlaceCan"])
-    parser.add_argument("--obs-modes", nargs="+", default=["text", "vision"], choices=["text", "vision"])
+    parser.add_argument("--envs", nargs="+", default=["Lift"], choices=["Lift", "Stack", "PickPlaceCan", "NutAssemblyRound"])
+    parser.add_argument("--obs-modes", nargs="+", default=["text", "vision"], choices=["text", "vision", "vision_tools"])
     parser.add_argument(
         "--control-modes",
         nargs="+",

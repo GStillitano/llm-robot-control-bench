@@ -35,8 +35,8 @@ def parse_args() -> argparse.Namespace:
         choices=sorted(LOCAL_MODEL_PRESETS),
         help="Presets to benchmark sequentially.",
     )
-    parser.add_argument("--envs", nargs="+", default=["Lift", "Stack"], choices=["Lift", "Stack", "PickPlaceCan"])
-    parser.add_argument("--obs-modes", nargs="+", default=["text"], choices=["text", "vision"])
+    parser.add_argument("--envs", nargs="+", default=["Stack", "PickPlaceCan", "NutAssemblyRound"], choices=["Lift", "Stack", "PickPlaceCan", "NutAssemblyRound"])
+    parser.add_argument("--obs-modes", nargs="+", default=["text"], choices=["text", "vision", "vision_tools"])
     parser.add_argument(
         "--control-modes",
         nargs="+",
@@ -105,7 +105,7 @@ def main() -> None:
                 clear_hf_cache()
             continue
 
-        need_vision = "vision" in active_obs
+        need_vision = any(m in ("vision", "vision_tools") for m in active_obs)
         if args.dry_run:
             cmd = build_llama_server_cmd(
                 preset=preset,

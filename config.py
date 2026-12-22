@@ -3,9 +3,9 @@
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-ObsMode = Literal["text", "vision"]
+ObsMode = Literal["text", "vision", "vision_tools"]
 ControlMode = Literal["direct", "keypose", "skills"]
-EnvName = Literal["Lift", "Stack", "PickPlaceCan"]
+EnvName = Literal["Lift", "Stack", "PickPlaceCan", "NutAssemblyRound"]
 ToolMode = Literal["auto", "native", "json"]
 
 
@@ -40,10 +40,10 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         hf_repo="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M",
         ctx_size=12288,
         default_tool_mode="native",
-        extra_server_args=("--reasoning-budget", "0"),
+        extra_server_args=(),
         notes=(
-            "Same model as the Groq API baseline & thesis implant proposal (16.56 GB UD-Q4_K_M + 0.93 GB mmproj). "
-            "3:1 Gated DeltaNet + full attention keeps KV cache small on 24 GB L4; ~14-17 tok/s decode."
+            "Same model as the Groq API baseline (16.56 GB UD-Q4_K_M + 0.93 GB mmproj). "
+            "3:1 Gated DeltaNet + full attention keeps KV cache small on 24 GB L4; thinking enabled by default."
         ),
     ),
     "dense-qwen3-vl-4b": LocalModelPreset(
@@ -138,7 +138,15 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
 TASK_GOALS: dict[str, str] = {
     "Lift": "Pick up the red cube from the table and lift it into the air.",
     "Stack": "Pick up the red cube (cubeA) and stack it cleanly on top of the green cube (cubeB).",
-    "PickPlaceCan": "Pick up the red can and place it into the target bin.",
+    "PickPlaceCan": "Pick up the red can from the source bin and place it inside the target bin.",
+    "NutAssemblyRound": "Pick up the round nut by its handle and insert its circular hole cleanly onto the round peg.",
+}
+
+TASK_PERCEPTION_TARGETS: dict[str, list[str]] = {
+    "Lift": ["red_cube"],
+    "Stack": ["red_cube_A", "green_cube_B"],
+    "PickPlaceCan": ["can", "target_bin"],
+    "NutAssemblyRound": ["round_nut_center", "round_nut_handle", "round_peg"],
 }
 
 
@@ -151,7 +159,7 @@ class ExperimentConfig:
     thinking_level: str = "low"
     temperature: float = 0.0
     max_turns: int = 15
-    horizon: int = 1000
+    horizon: int = 1800
     save_video: bool = False
     tool_mode: ToolMode = "auto"
     base_url: str | None = None
@@ -181,6 +189,7 @@ class EpisodeResult:
     peak_vram_mb: float | None = None
     tool_mode: str | None = None
     loop_steps: int | None = None
+    perception_calls: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)

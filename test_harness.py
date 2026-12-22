@@ -329,6 +329,147 @@ def test_local_server_end_to_end_and_resume() -> None:
                 assert (plot_dir / "latency_vs_success.png").exists()
 
 
+def test_pick_place_can_and_nut_assembly_skills() -> None:
+    # 1. PickPlaceCan 3-DOF skills
+    h = RobotHarness(env_name="PickPlaceCan", render_obs=False, record_video=False)
+    try:
+        h.reset(seed=0)
+        objs = h.get_text_state()["objects"]
+        h.pick(*objs["can"])
+        h.place(*objs["target_bin"])
+        assert h.get_text_state()["success"], f"PickPlaceCan skills failed: {h.get_text_state()}"
+    finally:
+        h.close()
+
+    # 2. NutAssemblyRound 4-DOF (xyz + yaw) skills with closed-loop post-grasp offset
+    h = RobotHarness(env_name="NutAssemblyRound", render_obs=False, record_video=False)
+    try:
+        h.reset(seed=0)
+        st0 = h.get_text_state()
+        center = np.array(st0["objects"]["round_nut_center"])
+        handle = np.array(st0["objects"]["round_nut_handle"])
+        peg = np.array(st0["objects"]["round_peg"])
+        yaw = float(np.arctan2(handle[1] - center[1], handle[0] - center[0]))
+        h.pick(float(handle[0]), float(handle[1]), float(handle[2]), yaw=yaw)
+        st1 = h.get_text_state()
+        post_delta = np.array(st1["eef_pos"]) - np.array(st1["objects"]["round_nut_center"])
+        h.place(float(peg[0] + post_delta[0]), float(peg[1] + post_delta[1]), float(peg[2]), yaw=yaw)
+        assert h.get_text_state()["success"], f"NutAssemblyRound 4-DOF skills failed: {h.get_text_state()}"
+    finally:
+        h.close()
+
+
+def test_rgbd_backprojection_and_vision_tools_loop() -> None:
+    import mujoco
+
+    h = RobotHarness(env_name="Stack", render_obs=False, record_video=False)
+    try:
+        h.reset(seed=0)
+        m = h.env.sim.model._model
+        d = h.env.sim.data._data
+        cam_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "agentview")
+        cam_pos = d.cam_xpos[cam_id]
+        cam_mat = d.cam_xmat[cam_id].reshape(3, 3)
+
+        # Forward-project known cubeA position into synthetic 256x256 depth + seg image
+        p_world = np.array(h.get_text_state()["objects"]["red_cube_A"], dtype=np.float64)
+        p_cam = cam_mat.T @ (p_world - cam_pos)
+        depth_val = -p_cam[2]
+        f = 0.5 * 256 / np.tan(0.5 * np.deg2rad(float(m.cam_fovy[cam_id])))
+        u = int(round(p_cam[0] * f / depth_val + 128.0 - 0.5))
+        v = int(round(-p_cam[1] * f / depth_val + 128.0 - 0.5))
+
+        geom_ids = h._resolve_target_geom_ids("red_cube_A")
+        assert geom_ids, "Expected geom IDs for red_cube_A"
+        seg = np.zeros((256, 256, 2), dtype=np.int32)
+        depth = np.zeros((256, 256), dtype=np.float32)
+        seg[v, u, 0] = geom_ids[0]
+        seg[v, u, 1] = int(mujoco.mjtObj.mjOBJ_GEOM)
+        depth[v, u] = depth_val
+
+        est, n_pix = h._project_masked_depth_to_world(seg, depth, geom_ids, "agentview")
+        assert est is not None and n_pix == 1
+        err_m = float(np.linalg.norm(est - p_world))
+        assert err_m < 0.005, f"Back-projection error too large: {err_m:.4f}m (est={est}, gt={p_world})"
+    finally:
+        h.close()
+
+    # End-to-end vision_tools episode: Turn 1 calls get_object_position, Turn 2 calls pick
+    class _DummyRenderer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def update_scene(self, *args, **kwargs):
+            pass
+
+        def render(self):
+            return np.zeros((256, 256, 3), dtype=np.uint8)
+
+        def close(self):
+            pass
+
+    def fake_vt_chat(url, api_key, payload, max_retries=4, base_delay_s=5.0, timeout_s=120.0):
+        asst_turns = sum(1 for m in payload["messages"] if m["role"] == "assistant")
+        if asst_turns == 0:
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_perc",
+                            "type": "function",
+                            "function": {"name": "get_object_position", "arguments": '{"object_name": "red_cube"}'},
+                        }],
+                    }
+                }],
+                "usage": {"prompt_tokens": 500, "completion_tokens": 20},
+            }, 0.0
+        tool_msg = [m for m in payload["messages"] if m["role"] == "tool"][-1]["content"]
+        pos = json.loads(tool_msg)["position"]
+        return {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_pick",
+                        "type": "function",
+                        "function": {"name": "pick", "arguments": json.dumps({"x": pos[0], "y": pos[1], "z": pos[2]})},
+                    }],
+                }
+            }],
+            "usage": {"prompt_tokens": 560, "completion_tokens": 25},
+        }, 0.0
+
+    def fake_get_obj_pos(self, object_name, camera="agentview"):
+        return {
+            "found": True,
+            "object_name": "red_cube",
+            "position": self.get_text_state()["objects"]["red_cube"],
+            "camera": "agentview",
+            "num_pixels": 42,
+            "method": "rgbd_segmentation_backprojection",
+        }
+
+    with (
+        patch("harness.mujoco.Renderer", _DummyRenderer),
+        patch.object(RobotHarness, "get_object_position", fake_get_obj_pos),
+        patch("agent._openai_compat_chat", side_effect=fake_vt_chat),
+    ):
+        res = run_episode(
+            ExperimentConfig(
+                env_name="Lift",
+                obs_mode="vision_tools",
+                control_mode="skills",
+                model="local/dense-qwen3.8-27b",
+                base_url="http://127.0.0.1:18080",
+            ),
+            seed=0,
+        )
+    assert res.success and res.turns == 2 and res.perception_calls == 1, f"vision_tools test failed: {res}"
+
+
 def test_serve_local_presets() -> None:
     assert "looped-inkling2-mini" in LOCAL_MODEL_PRESETS
     assert "moe-gemma4-26b-a4b" in LOCAL_MODEL_PRESETS
@@ -347,6 +488,8 @@ if __name__ == "__main__":
         test_seeded_determinism,
         test_lift_pick_skill,
         test_stack_pick_and_place_skills,
+        test_pick_place_can_and_nut_assembly_skills,
+        test_rgbd_backprojection_and_vision_tools_loop,
         test_observation_and_token_helpers,
         test_json_tool_parser_and_url_helpers,
         test_local_server_end_to_end_and_resume,

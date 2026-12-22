@@ -310,7 +310,11 @@ def _plot_pareto_pair(
     if right_is_usd:
         axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"${v:g}"))
     else:
-        axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{v:g}s"))
+        axes[1].set_xticks([1, 2, 5, 10, 20, 30, 50, 100, 200, 500])
+        axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v)}s" if v >= 1 else f"{v:g}s"))
+        all_rx = [max(summary[(m, c)][right_key], 1e-6) for m in models for c in CTRL_ORDER if (m, c) in summary]
+        if all_rx:
+            axes[1].set_xlim(min(all_rx) * 0.8, max(all_rx) * 1.25)
 
     axes[0].set_ylabel("Mean Task Success Rate (%)", fontsize=10)
     fig.suptitle(title, fontsize=12, fontweight="bold")
@@ -322,11 +326,13 @@ def _plot_pareto_pair(
         model_handles.append(
             plt.Line2D([0], [0], color=_model_color(m, idx_m), linestyle="--" if inc else "-", linewidth=2.5, label=lbl)
         )
-    ctrl_handles = [
-        plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="white", markersize=8.5, markeredgewidth=1.6, label="direct"),
-        plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="#333", markerfacecoloralt="white", fillstyle="left", markersize=8.5, markeredgewidth=1.6, label="keypose"),
-        plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="#333", markersize=8.5, markeredgewidth=1.6, label="skills"),
+    present_ctrls = {c for (_, c) in summary}
+    all_ctrl_handles = [
+        ("direct", plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="white", markersize=8.5, markeredgewidth=1.6, label="direct")),
+        ("keypose", plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="#333", markerfacecoloralt="white", fillstyle="left", markersize=8.5, markeredgewidth=1.6, label="keypose")),
+        ("skills", plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="#333", markersize=8.5, markeredgewidth=1.6, label="skills")),
     ]
+    ctrl_handles = [h for c, h in all_ctrl_handles if c in present_ctrls]
     fig.legend(handles=model_handles + ctrl_handles, loc="lower center", ncol=4, frameon=False, fontsize=8.5)
     plt.tight_layout(rect=[0, 0.14, 1, 0.93])
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -503,6 +509,112 @@ def print_compact_tables(records: list[dict], rows: list[dict]) -> None:
             print(f"| {ctrl} | {l_str} | {s_str} | {t_tok:,.0f} vs. {v_tok:,.0f} | {t_time:.2f} vs. {v_time:.2f} |")
 
 
+def plot_modality_comparison(records: list[dict], out_path: Path) -> None:
+    """3-way observation modality comparison: raw vision vs. vision_tools vs. oracle text."""
+    obs_present = {r["obs_mode"] for r in records}
+    if "vision_tools" not in obs_present:
+        return
+
+    models = _ordered_models({ _model_label(r) for r in records })
+    if not models:
+        return
+
+    # Panel A: Stack | skills across raw vision, vision_tools, and text (3-way)
+    # Panel B: Stack + PickPlaceCan | keypose & skills across text vs. vision_tools (SR & LLM latency)
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.6))
+
+    x = np.arange(len(models))
+    width = 0.25
+    obs_specs = [
+        ("vision", "raw vision (RGB only)", "#e76f51"),
+        ("vision_tools", "vision + RGB-D tool", "#2a9d8f"),
+        ("text", "oracle 3D text", "#264653"),
+    ]
+    for idx_o, (obs_key, obs_lbl, color) in enumerate(obs_specs):
+        vals = []
+        for m in models:
+            sub = [r for r in records if _model_label(r) == m and r["env_name"] == "Stack" and r["control_mode"] == "skills" and r["obs_mode"] == obs_key]
+            vals.append(100.0 * sum(bool(r["success"]) for r in sub) / len(sub) if sub else 0.0)
+        bars = axes[0].bar(x + (idx_o - 1) * width, vals, width, label=obs_lbl, color=color, alpha=0.92)
+        for bar, v in zip(bars, vals):
+            axes[0].text(bar.get_x() + bar.get_width() / 2, v + 2.2, f"{v:.0f}%", ha="center", va="bottom", fontsize=8)
+
+    axes[0].set_title("Stack | skills: Raw Vision vs. RGB-D Tool vs. Oracle Text", fontsize=10.5, fontweight="bold", pad=12)
+    axes[0].set_ylabel("Success Rate (%)", fontsize=10)
+    axes[0].set_ylim(0, 128)
+    axes[0].set_yticks([0, 20, 40, 60, 80, 100])
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels([_short_name(m).replace(" (", "\n(") for m in models], fontsize=8.8)
+    axes[0].grid(True, axis="y", linestyle="--", alpha=0.35)
+    axes[0].spines["top"].set_visible(False)
+    axes[0].spines["right"].set_visible(False)
+    axes[0].legend(fontsize=8.2, frameon=False, loc="upper center", ncol=3, columnspacing=1.0, handletextpad=0.4)
+
+    # Panel B: Overall Pareto (40 core Stack+PickPlaceCan episodes: text + vision_tools, keypose + skills)
+    mode_specs = [
+        (("text", "skills"), "text | skills", "o", "full"),
+        (("vision_tools", "skills"), "vision_tools | skills", "s", "full"),
+        (("text", "keypose"), "text | keypose", "o", "none"),
+        (("vision_tools", "keypose"), "vision_tools | keypose", "s", "none"),
+    ]
+    all_lats = []
+    for idx_m, m in enumerate(models):
+        color = _model_color(m, idx_m)
+        for (obs_k, ctrl_k), _, marker, fill in mode_specs:
+            sub = [
+                r for r in records
+                if _model_label(r) == m and r["obs_mode"] == obs_k and r["control_mode"] == ctrl_k
+                and r["env_name"] in ("Stack", "PickPlaceCan")
+            ]
+            if not sub:
+                continue
+            sr = 100.0 * sum(bool(r["success"]) for r in sub) / len(sub)
+            lat = float(np.mean([r.get("llm_latency_s") or r["wall_clock_s"] for r in sub]))
+            all_lats.append(max(lat, 1e-3))
+            axes[1].plot(
+                max(lat, 1e-3),
+                sr + (idx_m - 1) * 1.4,
+                marker=marker,
+                markersize=8.5,
+                color=color,
+                markerfacecolor=color if fill == "full" else "white",
+                markeredgewidth=1.8,
+                linestyle="none",
+            )
+
+    axes[1].set_xscale("log")
+    axes[1].set_title("Stack + PickPlaceCan: Success Rate vs. LLM Latency (L4)", fontsize=10.5, fontweight="bold", pad=12)
+    axes[1].set_xlabel("Mean LLM Latency per Episode (s, log scale)  [lower is faster]", fontsize=9.5)
+    axes[1].set_ylabel("Mean Success Rate (%)", fontsize=10)
+    axes[1].set_ylim(-5, 112)
+    axes[1].set_xticks([10, 15, 20, 30, 50, 75, 100, 150, 200, 300])
+    axes[1].xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"{int(v)}s"))
+    axes[1].xaxis.set_minor_formatter(mticker.NullFormatter())
+    if all_lats:
+        axes[1].set_xlim(min(all_lats) * 0.8, max(all_lats) * 1.25)
+    axes[1].grid(True, which="major", linestyle="--", alpha=0.35)
+    axes[1].spines["top"].set_visible(False)
+    axes[1].spines["right"].set_visible(False)
+
+    m_handles = [
+        plt.Line2D([0], [0], color=_model_color(m, i), lw=3.0, label=_short_name(m))
+        for i, m in enumerate(models)
+    ]
+    s_handles = [
+        plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="#333", markersize=7.5, label="text | skills"),
+        plt.Line2D([0], [0], marker="s", color="w", markeredgecolor="#333", markerfacecolor="#333", markersize=7.5, label="vision_tools | skills"),
+        plt.Line2D([0], [0], marker="o", color="w", markeredgecolor="#333", markerfacecolor="white", markeredgewidth=1.6, markersize=7.5, label="text | keypose"),
+        plt.Line2D([0], [0], marker="s", color="w", markeredgecolor="#333", markerfacecolor="white", markeredgewidth=1.6, markersize=7.5, label="vision_tools | keypose"),
+    ]
+    axes[1].legend(handles=m_handles + s_handles, fontsize=7.6, frameon=False, ncol=2, loc="lower left")
+
+    plt.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Saved {out_path}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Merge benchmark JSONs into compact tables and plots.")
     parser.add_argument("files", nargs="+", help="One or more benchmark JSON files.")
@@ -519,3 +631,4 @@ if __name__ == "__main__":
     plot_cost_vs_success(records, args.out_dir / "cost_vs_success.png")
     plot_latency_vs_success(records, args.out_dir / "latency_vs_success.png")
     plot_text_vs_vision(rows, args.out_dir / "text_vs_vision.png")
+    plot_modality_comparison(records, args.out_dir / "modality_comparison.png")

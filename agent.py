@@ -37,6 +37,7 @@ from config import (
     LOCAL_MODEL_PRESETS,
     ObsMode,
     TASK_GOALS,
+    TASK_PERCEPTION_TARGETS,
     estimate_cost_usd,
 )
 from harness import RobotHarness
@@ -136,45 +137,69 @@ def build_system_instruction(config: ExperimentConfig) -> str:
     """Build a concise, mode-aware system prompt for the robot agent."""
     goal = TASK_GOALS[config.env_name]
 
-    obs_desc = (
-        "You receive structured JSON state containing the robot end-effector position (`eef_pos`), "
-        "gripper state, task success flag, and 3D world coordinates of relevant objects in meters."
-        if config.obs_mode == "text"
-        else (
-            "Each observation includes JSON proprioception (`eef_pos`, `gripper`, `success`) plus a "
+    if config.obs_mode == "text":
+        obs_desc = (
+            "You receive structured JSON state containing the robot end-effector position (`eef_pos`), "
+            "wrist yaw (`eef_yaw` in rad), gripper state, task success flag, and 3D world coordinates "
+            "of relevant objects/targets in meters."
+        )
+    elif config.obs_mode == "vision_tools":
+        targets = ", ".join(f"`{t}`" for t in TASK_PERCEPTION_TARGETS.get(config.env_name, []))
+        obs_desc = (
+            "Each observation includes JSON proprioception (`eef_pos`, `eef_yaw`, `gripper`, `success`) plus a "
+            "side-by-side image: LEFT = front camera (agentview), RIGHT = wrist camera (eye-in-hand). "
+            f"You can also call `get_object_position(object_name)` to measure 3D world coordinates via calibrated RGB-D "
+            f"for scene targets ({targets})."
+        )
+    else:
+        obs_desc = (
+            "Each observation includes JSON proprioception (`eef_pos`, `eef_yaw`, `gripper`, `success`) plus a "
             "side-by-side image: LEFT = front camera (agentview), RIGHT = wrist camera (eye-in-hand)."
         )
-    )
 
     control_hints = {
         "direct": (
             "Use `move_ee(dx, dy, dz)` for relative motions and `set_gripper('open'|'close')`. "
-            "Align directly above the object (z + 0.12), descend to the object's z height (e.g., z ~ 0.82 for cubes), "
+            "Align directly above the object (z + 0.12), descend to the grasp height, "
             "close the gripper, then lift/place."
         ),
         "keypose": (
-            "Use `move_to_pose(x, y, z)` to move directly to sparse 3D keyposes and `set_gripper('open'|'close')`. "
-            "Align directly above the object (z + 0.12), descend to the object's z height (e.g., z ~ 0.82 for cubes), "
-            "close the gripper, then lift/place."
+            "Use `move_to_pose(x, y, z, yaw=...)` to move directly to sparse 3D/4D keyposes and `set_gripper('open'|'close')`. "
+            "Align directly above the grasp point, descend, close the gripper, lift cleanly, then move above the target and release."
         ),
         "skills": (
-            "Use high-level skills `pick(x, y, z)` and `place(x, y, z)` with the object/target coordinates."
+            "Use high-level skills `pick(x, y, z, yaw=...)` and `place(x, y, z, yaw=...)` with the grasp/placement coordinates."
         ),
     }[config.control_mode]
+
+    task_notes = ""
+    if config.env_name == "PickPlaceCan":
+        task_notes = (
+            "\nTask geometry: there is a raised divider wall between the source bin and target bin; "
+            "ensure the arm lifts high enough (z >= 1.05) before moving laterally across bins.\n"
+        )
+    elif config.env_name == "NutAssemblyRound":
+        task_notes = (
+            "\nTask geometry: the round nut is a flat ring around `round_nut_center` with an attached handle at "
+            "`round_nut_handle`. Gripper yaw convention: passing `yaw = atan2(handle_y - center_y, handle_x - center_x)` "
+            "(radians) aligns the parallel gripper fingers perpendicular to the handle for a clean grasp. "
+            "After lifting, account for the XY offset `(eef_pos - round_nut_center)` when placing the ring hole over `round_peg`.\n"
+        )
 
     return (
         f"You control a Franka Panda robot arm with a parallel gripper in simulation.\n"
         f"Goal: {goal}\n\n"
         f"Observation format:\n{obs_desc}\n\n"
-        f"Coordinate system (meters): +x toward front camera, +y right, +z up (table ~ z=0.80).\n\n"
+        f"Coordinate system (meters): +x toward front camera, +y right, +z up (table ~ z=0.80).\n"
+        f"{task_notes}\n"
         f"Control instructions:\n{control_hints}\n\n"
         f"Call tools until `success` is true. Be concise and minimize unnecessary turns."
     )
 
 
-def _append_json_tool_instructions(system_prompt: str, control_mode: str) -> str:
+def _append_json_tool_instructions(system_prompt: str, control_mode: str, obs_mode: ObsMode = "text") -> str:
     """Append strict JSON-object tool calling instructions to a system prompt."""
-    schema_text = json.dumps(get_tools(control_mode), indent=2)
+    schema_text = json.dumps(get_tools(control_mode, obs_mode=obs_mode), indent=2)
     return (
         f"{system_prompt}\n\n"
         f"Available tools (JSON schemas):\n"
@@ -197,9 +222,10 @@ def obs_to_content(harness: RobotHarness, obs: dict, obs_mode: ObsMode) -> list[
     if obs_mode == "text":
         state = harness.get_text_state()
         return [{"type": "text", "text": json.dumps(state)}]
-    elif obs_mode == "vision":
+    elif obs_mode in ("vision", "vision_tools"):
         state = {
             "eef_pos": obs["eef_pos"],
+            "eef_yaw": obs.get("eef_yaw", 0.0),
             "gripper": obs["gripper"],
             "success": obs["success"],
         }
@@ -232,24 +258,29 @@ def extract_token_usage(interaction) -> tuple[int, int]:
     return (int(in_tokens), int(out_tokens + thoughts))
 
 
-def build_tool_map(harness: RobotHarness, control_mode: str) -> dict:
-    """Map tool names to bound methods on RobotHarness for the active control mode."""
+def build_tool_map(harness: RobotHarness, control_mode: str, obs_mode: ObsMode = "text") -> dict:
+    """Map tool names to bound methods on RobotHarness for the active control & obs mode."""
     if control_mode == "direct":
-        return {
+        tools: dict = {
             "move_ee": lambda dx, dy, dz: harness.move_ee(dx=dx, dy=dy, dz=dz),
             "set_gripper": lambda state: harness.set_gripper(state=state),
         }
-    if control_mode == "keypose":
-        return {
-            "move_to_pose": lambda x, y, z: harness.move_to_pose(x=x, y=y, z=z),
+    elif control_mode == "keypose":
+        tools = {
+            "move_to_pose": lambda x, y, z, yaw=None: harness.move_to_pose(x=x, y=y, z=z, yaw=yaw),
             "set_gripper": lambda state: harness.set_gripper(state=state),
         }
-    if control_mode == "skills":
-        return {
-            "pick": lambda x, y, z: harness.pick(x=x, y=y, z=z),
-            "place": lambda x, y, z: harness.place(x=x, y=y, z=z),
+    elif control_mode == "skills":
+        tools = {
+            "pick": lambda x, y, z, yaw=None: harness.pick(x=x, y=y, z=z, yaw=yaw),
+            "place": lambda x, y, z, yaw=None: harness.place(x=x, y=y, z=z, yaw=yaw),
         }
-    raise ValueError(f"Unknown control_mode: {control_mode}")
+    else:
+        raise ValueError(f"Unknown control_mode: {control_mode}")
+
+    if obs_mode == "vision_tools":
+        tools["get_object_position"] = lambda object_name: harness.get_object_position(object_name=object_name)
+    return tools
 
 
 def _create_interaction_with_retry(
@@ -361,11 +392,16 @@ def _openai_compat_chat(
 
 
 def _obs_to_openai_user_content(harness: RobotHarness, obs: dict, obs_mode: ObsMode, prefix: str = "") -> list[dict] | str:
-    """Format an observation for OpenAI-compatible Chat Completions (text or vision)."""
+    """Format an observation for OpenAI-compatible Chat Completions (text, vision, or vision_tools)."""
     if obs_mode == "text":
         text = json.dumps(harness.get_text_state())
         return f"{prefix}{text}"
-    state = {"eef_pos": obs["eef_pos"], "gripper": obs["gripper"], "success": obs["success"]}
+    state = {
+        "eef_pos": obs["eef_pos"],
+        "eef_yaw": obs.get("eef_yaw", 0.0),
+        "gripper": obs["gripper"],
+        "success": obs["success"],
+    }
     img_b64 = encode_image(obs["image"])
     return [
         {"type": "text", "text": f"{prefix}{json.dumps(state)}"},
@@ -373,19 +409,33 @@ def _obs_to_openai_user_content(harness: RobotHarness, obs: dict, obs_mode: ObsM
     ]
 
 
-def _execute_tool(tool_map: dict, harness: RobotHarness, obs_mode: ObsMode, fn_name: str, args: dict) -> tuple[dict | None, str, float]:
-    """Execute a tool call on RobotHarness and return (obs_or_none, tool_text, sim_elapsed_s)."""
+def _execute_tool(
+    tool_map: dict,
+    harness: RobotHarness,
+    obs_mode: ObsMode,
+    fn_name: str,
+    args: dict,
+) -> tuple[dict | None, str, float, bool]:
+    """Execute a tool call on RobotHarness and return (new_obs_or_none, tool_text, elapsed_s, is_perception)."""
     t_sim = time.perf_counter()
     try:
+        if fn_name == "get_object_position":
+            perc = tool_map[fn_name](**args)
+            return None, json.dumps(perc), time.perf_counter() - t_sim, True
         obs = tool_map[fn_name](**args)
         tool_text = json.dumps(
             harness.get_text_state()
             if obs_mode == "text"
-            else {"eef_pos": obs["eef_pos"], "gripper": obs["gripper"], "success": obs["success"]}
+            else {
+                "eef_pos": obs["eef_pos"],
+                "eef_yaw": obs.get("eef_yaw", 0.0),
+                "gripper": obs["gripper"],
+                "success": obs["success"],
+            }
         )
-        return obs, tool_text, time.perf_counter() - t_sim
+        return obs, tool_text, time.perf_counter() - t_sim, False
     except (KeyError, TypeError, ValueError) as exc:
-        return None, f"Tool call error: {exc}", time.perf_counter() - t_sim
+        return None, f"Tool call error: {exc}", time.perf_counter() - t_sim, False
 
 
 def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
@@ -395,11 +445,12 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
     model_id = config.model[len(prefix):]
     is_local_server = prefix in ("local/", "vllm/", "ollama/")
     timeout_s = 300.0 if is_local_server else 120.0
+    is_visual_obs = config.obs_mode in ("vision", "vision_tools")
 
     harness = RobotHarness(
         env_name=config.env_name,
         horizon=config.horizon,
-        render_obs=(config.obs_mode == "vision"),
+        render_obs=is_visual_obs,
         record_video=config.save_video,
     )
     t_reset = time.perf_counter()
@@ -412,17 +463,18 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
     total_in_tokens = 0
     total_out_tokens = 0
     turns = 0
+    perception_calls = 0
     peak_vram_mb = sample_gpu_vram_mb() if is_local_server else None
 
-    tool_map = build_tool_map(harness, config.control_mode)
-    openai_tools = get_openai_tools(config.control_mode)
+    tool_map = build_tool_map(harness, config.control_mode, obs_mode=config.obs_mode)
+    openai_tools = get_openai_tools(config.control_mode, obs_mode=config.obs_mode)
     effective_tool_mode = _resolve_tool_mode(config, prefix, model_id)
     use_json_tool_mode = effective_tool_mode == "json"
     send_json_response_format = use_json_tool_mode and config.enable_thinking is not True
 
     system_prompt = build_system_instruction(config)
     if use_json_tool_mode:
-        system_prompt = _append_json_tool_instructions(system_prompt, config.control_mode)
+        system_prompt = _append_json_tool_instructions(system_prompt, config.control_mode, obs_mode=config.obs_mode)
 
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
@@ -497,20 +549,24 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
 
             if use_json_tool_mode:
                 raw_content = (msg.get("content") or "").strip()
+                did_move = False
                 try:
                     fn_name, args = parse_json_tool_call(raw_content)
-                    new_obs, tool_text, dt_sim = _execute_tool(tool_map, harness, config.obs_mode, fn_name, args)
+                    new_obs, tool_text, dt_sim, is_perc = _execute_tool(tool_map, harness, config.obs_mode, fn_name, args)
                     sim_time_s += dt_sim
+                    if is_perc:
+                        perception_calls += 1
                     if new_obs is not None:
                         obs = new_obs
+                        did_move = True
                 except ValueError as exc:
                     tool_text = f"Tool call error: {exc}"
                 if obs["success"] or harness.done:
                     break
-                if config.obs_mode == "vision":
+                if is_visual_obs and did_move:
                     messages.append({
                         "role": "user",
-                        "content": _obs_to_openai_user_content(harness, obs, "vision", prefix=f"Tool result: {tool_text}\nUpdated view:\n"),
+                        "content": _obs_to_openai_user_content(harness, obs, config.obs_mode, prefix=f"Tool result: {tool_text}\nUpdated view:\n"),
                     })
                 else:
                     messages.append({"role": "user", "content": f"Tool result:\n{tool_text}"})
@@ -518,24 +574,26 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
 
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
-                # Fallback: if a local model emitted a JSON tool call inside content text, recover it.
                 raw_content = (msg.get("content") or "").strip()
                 recovered = False
                 if is_local_server and raw_content:
                     try:
                         fn_name, args = parse_json_tool_call(raw_content)
                         if fn_name in tool_map:
-                            new_obs, tool_text, dt_sim = _execute_tool(tool_map, harness, config.obs_mode, fn_name, args)
+                            new_obs, tool_text, dt_sim, is_perc = _execute_tool(tool_map, harness, config.obs_mode, fn_name, args)
                             sim_time_s += dt_sim
+                            if is_perc:
+                                perception_calls += 1
+                            did_move = new_obs is not None
                             if new_obs is not None:
                                 obs = new_obs
                             recovered = True
                             if obs["success"] or harness.done:
                                 break
-                            if config.obs_mode == "vision":
+                            if is_visual_obs and did_move:
                                 messages.append({
                                     "role": "user",
-                                    "content": _obs_to_openai_user_content(harness, obs, "vision", prefix=f"Tool result: {tool_text}\nUpdated view:\n"),
+                                    "content": _obs_to_openai_user_content(harness, obs, config.obs_mode, prefix=f"Tool result: {tool_text}\nUpdated view:\n"),
                                 })
                             else:
                                 messages.append({"role": "user", "content": f"Tool result:\n{tool_text}"})
@@ -545,15 +603,19 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
                     break
                 continue
 
+            any_moved = False
             for tc in tool_calls:
                 fn_name = tc["function"]["name"]
                 raw_args = tc["function"].get("arguments") or "{}"
                 try:
                     args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                    new_obs, tool_text, dt_sim = _execute_tool(tool_map, harness, config.obs_mode, fn_name, args)
+                    new_obs, tool_text, dt_sim, is_perc = _execute_tool(tool_map, harness, config.obs_mode, fn_name, args)
                     sim_time_s += dt_sim
+                    if is_perc:
+                        perception_calls += 1
                     if new_obs is not None:
                         obs = new_obs
+                        any_moved = True
                 except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
                     tool_text = f"Tool call error: {exc}"
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_text})
@@ -561,10 +623,10 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
             if obs["success"] or harness.done:
                 break
 
-            # OpenAI tool messages are text-only; attach updated camera frame as a user turn in vision mode.
-            if config.obs_mode == "vision":
+            # OpenAI tool messages are text-only; attach updated camera frame only after robot motion.
+            if is_visual_obs and any_moved:
                 messages.append(
-                    {"role": "user", "content": _obs_to_openai_user_content(harness, obs, "vision", prefix="Updated view:\n")}
+                    {"role": "user", "content": _obs_to_openai_user_content(harness, obs, config.obs_mode, prefix="Updated view:\n")}
                 )
     finally:
         if config.save_video:
@@ -596,6 +658,7 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
         peak_vram_mb=round(peak_vram_mb, 1) if peak_vram_mb is not None else None,
         tool_mode=effective_tool_mode,
         loop_steps=config.loop_steps,
+        perception_calls=perception_calls,
     )
 
 
@@ -726,7 +789,7 @@ def _run_hf_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
 
             try:
                 fn_name, args = parse_json_tool_call(raw_content)
-                new_obs, tool_text, dt_sim = _execute_tool(tool_map, harness, "text", fn_name, args)
+                new_obs, tool_text, dt_sim, _ = _execute_tool(tool_map, harness, "text", fn_name, args)
                 sim_time_s += dt_sim
                 if new_obs is not None:
                     obs = new_obs
@@ -783,10 +846,11 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
     from google import genai
 
     client = genai.Client()
+    is_visual_obs = config.obs_mode in ("vision", "vision_tools")
     harness = RobotHarness(
         env_name=config.env_name,
         horizon=config.horizon,
-        render_obs=(config.obs_mode == "vision"),
+        render_obs=is_visual_obs,
         record_video=config.save_video,
     )
     t_reset = time.perf_counter()
@@ -799,12 +863,13 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
     total_in_tokens = 0
     total_out_tokens = 0
     turns = 0
+    perception_calls = 0
     prev_id = None
     next_input = [
         {"type": "text", "text": f"Initial scene. {TASK_GOALS[config.env_name]}"},
         *obs_to_content(harness, obs, config.obs_mode),
     ]
-    tool_map = build_tool_map(harness, config.control_mode)
+    tool_map = build_tool_map(harness, config.control_mode, obs_mode=config.obs_mode)
 
     try:
         for _ in range(config.max_turns):
@@ -813,7 +878,7 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
                 client,
                 model=config.model,
                 input=next_input,
-                tools=get_tools(config.control_mode),
+                tools=get_tools(config.control_mode, obs_mode=config.obs_mode),
                 system_instruction=build_system_instruction(config),
                 generation_config={
                     "thinking_level": config.thinking_level,
@@ -833,8 +898,13 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
                 if step.type == "function_call":
                     t_sim = time.perf_counter()
                     try:
-                        obs = tool_map[step.name](**step.arguments)
-                        result_content = obs_to_content(harness, obs, config.obs_mode)
+                        if step.name == "get_object_position":
+                            perception_calls += 1
+                            perc = tool_map[step.name](**step.arguments)
+                            result_content = [{"type": "text", "text": json.dumps(perc)}]
+                        else:
+                            obs = tool_map[step.name](**step.arguments)
+                            result_content = obs_to_content(harness, obs, config.obs_mode)
                     except (KeyError, TypeError, ValueError) as exc:
                         result_content = [{"type": "text", "text": f"Tool call error: {exc}"}]
                     sim_time_s += time.perf_counter() - t_sim
@@ -874,13 +944,14 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
         sim_time_s=round(sim_time_s, 3),
         tokens_per_s=tok_s,
         tool_mode="native",
+        perception_calls=perception_calls,
     )
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a single RUA episode.")
-    parser.add_argument("--env", default="Lift", choices=["Lift", "Stack", "PickPlaceCan"])
-    parser.add_argument("--obs-mode", default="text", choices=["text", "vision"])
+    parser.add_argument("--env", default="Lift", choices=["Lift", "Stack", "PickPlaceCan", "NutAssemblyRound"])
+    parser.add_argument("--obs-mode", default="text", choices=["text", "vision", "vision_tools"])
     parser.add_argument("--control-mode", default="keypose", choices=["direct", "keypose", "skills"])
     parser.add_argument("--model", default="gemini-3.5-flash-lite")
     parser.add_argument("--thinking-level", default="low", choices=["minimal", "low", "medium", "high"])
