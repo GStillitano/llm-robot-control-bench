@@ -465,6 +465,8 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
     turns = 0
     perception_calls = 0
     peak_vram_mb = sample_gpu_vram_mb() if is_local_server else None
+    trace_dir_env = os.environ.get("RUA_TRACE_DIR", "").strip()
+    trace_turns: list[dict] = []
 
     tool_map = build_tool_map(harness, config.control_mode, obs_mode=config.obs_mode)
     openai_tools = get_openai_tools(config.control_mode, obs_mode=config.obs_mode)
@@ -546,6 +548,18 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
             if msg.get("tool_calls"):
                 clean_msg["tool_calls"] = msg["tool_calls"]
             messages.append(clean_msg)
+            turn_trace: dict | None = None
+            if trace_dir_env:
+                turn_trace = {
+                    "turn": turns,
+                    "reasoning_content": msg.get("reasoning_content"),
+                    "content": msg.get("content"),
+                    "tool_calls": msg.get("tool_calls"),
+                    "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                    "completion_tokens": int(usage.get("completion_tokens") or 0),
+                    "tool_results": [],
+                }
+                trace_turns.append(turn_trace)
 
             if use_json_tool_mode:
                 raw_content = (msg.get("content") or "").strip()
@@ -561,6 +575,8 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
                         did_move = True
                 except ValueError as exc:
                     tool_text = f"Tool call error: {exc}"
+                if turn_trace is not None:
+                    turn_trace["tool_results"].append({"result": tool_text, "success": bool(obs["success"])})
                 if obs["success"] or harness.done:
                     break
                 if is_visual_obs and did_move:
@@ -618,6 +634,8 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
                         any_moved = True
                 except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
                     tool_text = f"Tool call error: {exc}"
+                if turn_trace is not None:
+                    turn_trace["tool_results"].append({"name": fn_name, "args": raw_args, "result": tool_text, "success": bool(obs["success"])})
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "content": tool_text})
 
             if obs["success"] or harness.done:
@@ -629,6 +647,26 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
                     {"role": "user", "content": _obs_to_openai_user_content(harness, obs, config.obs_mode, prefix="Updated view:\n")}
                 )
     finally:
+        if trace_dir_env:
+            t_dir = Path(trace_dir_env)
+            t_dir.mkdir(parents=True, exist_ok=True)
+            safe_model = config.model.replace("/", "_")
+            think_tag = "auto" if config.enable_thinking is None else ("on" if config.enable_thinking else "off")
+            t_path = t_dir / f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_think-{think_tag}_s{seed}.json"
+            t_path.write_text(json.dumps({
+                "env_name": config.env_name,
+                "obs_mode": config.obs_mode,
+                "control_mode": config.control_mode,
+                "model": config.model,
+                "enable_thinking": config.enable_thinking,
+                "seed": seed,
+                "success": bool(obs["success"]),
+                "turns": turns,
+                "perception_calls": perception_calls,
+                "input_tokens": total_in_tokens,
+                "output_tokens": total_out_tokens,
+                "trace": trace_turns,
+            }, indent=2))
         if config.save_video:
             safe_model = config.model.replace("/", "_")
             video_name = f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_s{seed}.mp4"
@@ -800,6 +838,26 @@ def _run_hf_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
                 break
             messages.append({"role": "user", "content": f"Tool result:\n{tool_text}"})
     finally:
+        if trace_dir_env:
+            t_dir = Path(trace_dir_env)
+            t_dir.mkdir(parents=True, exist_ok=True)
+            safe_model = config.model.replace("/", "_")
+            think_tag = "auto" if config.enable_thinking is None else ("on" if config.enable_thinking else "off")
+            t_path = t_dir / f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_think-{think_tag}_s{seed}.json"
+            t_path.write_text(json.dumps({
+                "env_name": config.env_name,
+                "obs_mode": config.obs_mode,
+                "control_mode": config.control_mode,
+                "model": config.model,
+                "enable_thinking": config.enable_thinking,
+                "seed": seed,
+                "success": bool(obs["success"]),
+                "turns": turns,
+                "perception_calls": perception_calls,
+                "input_tokens": total_in_tokens,
+                "output_tokens": total_out_tokens,
+                "trace": trace_turns,
+            }, indent=2))
         if config.save_video:
             safe_model = config.model.replace("/", "_")
             suffix = f"_k{config.loop_steps}" if config.loop_steps is not None else ""
@@ -920,6 +978,26 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
             next_input = function_results
             prev_id = interaction.id
     finally:
+        if trace_dir_env:
+            t_dir = Path(trace_dir_env)
+            t_dir.mkdir(parents=True, exist_ok=True)
+            safe_model = config.model.replace("/", "_")
+            think_tag = "auto" if config.enable_thinking is None else ("on" if config.enable_thinking else "off")
+            t_path = t_dir / f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_think-{think_tag}_s{seed}.json"
+            t_path.write_text(json.dumps({
+                "env_name": config.env_name,
+                "obs_mode": config.obs_mode,
+                "control_mode": config.control_mode,
+                "model": config.model,
+                "enable_thinking": config.enable_thinking,
+                "seed": seed,
+                "success": bool(obs["success"]),
+                "turns": turns,
+                "perception_calls": perception_calls,
+                "input_tokens": total_in_tokens,
+                "output_tokens": total_out_tokens,
+                "trace": trace_turns,
+            }, indent=2))
         if config.save_video:
             video_name = f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{config.model}_s{seed}.mp4"
             harness.save_video(Path(__file__).parent / "outputs" / video_name)

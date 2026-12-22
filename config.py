@@ -99,7 +99,7 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         hf_repo="unsloth/Nemotron-3-Nano-30B-A3B-GGUF:IQ4_XS",
         ctx_size=12288,
         default_tool_mode="native",
-        extra_server_args=("--reasoning-budget", "0"),
+        extra_server_args=(),
         notes="Hybrid Mamba-2 SSM + Attention + MoE (18.17 GB IQ4_XS fits 23 GiB L4; Q4_K_M is 24.57 GB and OOMs).",
     ),
     "looped-ouro-2.6b": LocalModelPreset(
