@@ -4,8 +4,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# macOS
+# macOS & MuJoCo logs
 .DS_Store
+MUJOCO_LOG.TXT
 
 # Generated media & experiment artifacts
 outputs/

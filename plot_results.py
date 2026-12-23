@@ -615,6 +615,111 @@ def plot_modality_comparison(records: list[dict], out_path: Path) -> None:
     print(f"Saved {out_path}")
 
 
+def plot_thinking_ablation(
+    on_records: list[dict],
+    off_records: list[dict],
+    out_path: Path,
+) -> None:
+    """Two-panel Thinking OFF vs. Thinking ON comparison:
+    Left: Success Rate sign-flip across skills, text|keypose, and vision_tools|keypose.
+    Right: Mean LLM latency per episode (OFF vs. ON) per architecture.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.6))
+
+    # Panel A: Grouped SR comparison for the 2 toggleable multimodal models (Qwen3.8 & Gemma-4) + Nemotron on text
+    groups = [
+        ("skills\n(text + vis)", [("text", "skills"), ("vision_tools", "skills")], ["local/dense-qwen3.8-27b", "local/moe-gemma4-26b-a4b"]),
+        ("text\nkeypose", [("text", "keypose")], ["local/dense-qwen3.8-27b", "local/moe-gemma4-26b-a4b", "local/hybrid-nemotron3-nano"]),
+        ("vision_tools\nkeypose", [("vision_tools", "keypose")], ["local/dense-qwen3.8-27b", "local/moe-gemma4-26b-a4b"]),
+    ]
+
+    # Plot per-model paired bars (OFF vs ON) for clean visual clarity
+    bars_spec = [
+        ("Qwen3.8\nskills", "local/dense-qwen3.8-27b", [("text", "skills"), ("vision_tools", "skills")]),
+        ("Gemma-4\nskills", "local/moe-gemma4-26b-a4b", [("text", "skills"), ("vision_tools", "skills")]),
+        ("Nemotron\ntext skills", "local/hybrid-nemotron3-nano", [("text", "skills")]),
+        ("Qwen3.8\ntext keyp.", "local/dense-qwen3.8-27b", [("text", "keypose")]),
+        ("Gemma-4\ntext keyp.", "local/moe-gemma4-26b-a4b", [("text", "keypose")]),
+        ("Qwen3.8\nvis keyp.", "local/dense-qwen3.8-27b", [("vision_tools", "keypose")]),
+        ("Gemma-4\nvis keyp.", "local/moe-gemma4-26b-a4b", [("vision_tools", "keypose")]),
+    ]
+
+    def _sr(recs: list[dict], model: str, pairs: list[tuple[str, str]]) -> float:
+        sub = [r for r in recs if r["model"] == model and (r["obs_mode"], r["control_mode"]) in pairs]
+        return 100.0 * sum(bool(r["success"]) for r in sub) / len(sub) if sub else 0.0
+
+    x = np.arange(len(bars_spec))
+    w = 0.37
+    off_vals = [_sr(off_records, m, ps) for _, m, ps in bars_spec]
+    on_vals = [_sr(on_records, m, ps) for _, m, ps in bars_spec]
+
+    b1 = axes[0].bar(x - w / 2, off_vals, w, label="Thinking OFF", color="#2a9d8f", alpha=0.92)
+    b2 = axes[0].bar(x + w / 2, on_vals, w, label="Thinking ON", color="#1d3557", alpha=0.92)
+    for bar, v in zip(b1, off_vals):
+        axes[0].text(bar.get_x() + bar.get_width() / 2 - 0.02, v + 2.0, f"{v:.0f}%", ha="center", va="bottom", fontsize=7.2)
+    for bar, v in zip(b2, on_vals):
+        axes[0].text(bar.get_x() + bar.get_width() / 2 + 0.02, v + 2.0, f"{v:.0f}%", ha="center", va="bottom", fontsize=7.2)
+
+    # Subtle vertical dividers between the 3 regimes
+    axes[0].axvline(2.5, color="#bbb", linestyle=":", linewidth=1.1)
+    axes[0].axvline(4.5, color="#bbb", linestyle=":", linewidth=1.1)
+    axes[0].text(1.0, 113, "High-level skills", ha="center", fontsize=8.1, color="#444", style="italic")
+    axes[0].text(3.5, 113, "Clean text keypose", ha="center", fontsize=8.1, color="#444", style="italic")
+    axes[0].text(5.5, 113, "Noisy RGB-D keypose", ha="center", fontsize=8.1, color="#444", style="italic")
+
+    axes[0].set_title("Success Rate: Thinking OFF vs. Thinking ON", fontsize=10.5, fontweight="bold", pad=12)
+    axes[0].set_ylabel("Success Rate (%)", fontsize=10)
+    axes[0].set_ylim(0, 134)
+    axes[0].set_yticks([0, 20, 40, 60, 80, 100])
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels([lbl for lbl, _, _ in bars_spec], fontsize=7.8)
+    axes[0].grid(True, axis="y", linestyle="--", alpha=0.35)
+    axes[0].spines["top"].set_visible(False)
+    axes[0].spines["right"].set_visible(False)
+    axes[0].legend(fontsize=8.4, frameon=False, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.01))
+
+    # Panel B: Mean LLM Latency per Episode (OFF vs ON) across all 4 architectures
+    lat_models = [
+        ("Qwen3.8-27B\n(Dense)", "local/dense-qwen3.8-27b", True),
+        ("Gemma-4-26B\n(MoE)", "local/moe-gemma4-26b-a4b", True),
+        ("Nemotron-3\n(Hybrid SSM)", "local/hybrid-nemotron3-nano", True),
+        ("Inkling-2-Mini\n(Looped MoE)", "local/looped-inkling2-mini", False),
+    ]
+    x2 = np.arange(len(lat_models))
+    off_lats, on_lats = [], []
+    for _, m, has_off in lat_models:
+        sub_off = [r["llm_latency_s"] for r in off_records if r["model"] == m] if has_off else []
+        sub_on = [r["llm_latency_s"] for r in on_records if r["model"] == m]
+        off_lats.append(float(np.mean(sub_off)) if sub_off else 0.0)
+        on_lats.append(float(np.mean(sub_on)) if sub_on else 0.0)
+
+    for i, (lbl, _, has_off) in enumerate(lat_models):
+        if has_off:
+            axes[1].bar(i - w / 2, off_lats[i], w, color="#2a9d8f", alpha=0.92, label="Thinking OFF" if i == 0 else None)
+            axes[1].text(i - w / 2, off_lats[i] + 3.0, f"{off_lats[i]:.1f}s", ha="center", va="bottom", fontsize=8.2)
+            axes[1].bar(i + w / 2, on_lats[i], w, color="#1d3557", alpha=0.92, label="Thinking ON" if i == 0 else None)
+            axes[1].text(i + w / 2, on_lats[i] + 3.0, f"{on_lats[i]:.1f}s", ha="center", va="bottom", fontsize=8.2)
+        else:
+            axes[1].bar(i, on_lats[i], w, color="#e76f51", alpha=0.92, label="Always Thinking ON")
+            axes[1].text(i, on_lats[i] + 3.0, f"{on_lats[i]:.1f}s\n(no OFF)", ha="center", va="bottom", fontsize=7.8)
+
+    axes[1].set_title("Mean LLM Latency per Episode (Stack + PickPlaceCan, L4)", fontsize=10.5, fontweight="bold", pad=12)
+    axes[1].set_ylabel("Mean LLM Latency (s)  [lower is faster]", fontsize=10)
+    axes[1].set_ylim(0, max(on_lats) * 1.24)
+    axes[1].set_xticks(x2)
+    axes[1].set_xticklabels([lbl for lbl, _, _ in lat_models], fontsize=8.4)
+    axes[1].grid(True, axis="y", linestyle="--", alpha=0.35)
+    axes[1].spines["top"].set_visible(False)
+    axes[1].spines["right"].set_visible(False)
+    axes[1].legend(fontsize=8.3, frameon=False, loc="upper right")
+
+    plt.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+    print(f"Saved {out_path}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Merge benchmark JSONs into compact tables and plots.")
     parser.add_argument("files", nargs="+", help="One or more benchmark JSON files.")
