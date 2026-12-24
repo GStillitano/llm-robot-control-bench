@@ -23,10 +23,9 @@ def _episode_key(r: EpisodeResult | dict) -> tuple:
             r["obs_mode"],
             r["control_mode"],
             r["model"],
-            r.get("loop_steps"),
             r["seed"],
         )
-    return (r.env_name, r.obs_mode, r.control_mode, r.model, r.loop_steps, r.seed)
+    return (r.env_name, r.obs_mode, r.control_mode, r.model, r.seed)
 
 
 def load_existing_results(output_path: Path) -> list[EpisodeResult]:
@@ -54,16 +53,14 @@ def run_sweep(
     temperature: float = 0.0,
     tool_mode: str = "auto",
     base_url: str | None = None,
-    loop_steps_list: list[int | None] | None = None,
     max_tokens: int | None = None,
     enable_thinking: bool | None = None,
     save_videos: bool = False,
     output_path: Path | None = None,
     resume: bool = False,
 ) -> list[EpisodeResult]:
-    """Run all combinations of (env, obs_mode, control_mode, model, loop_steps, seed)."""
+    """Run all combinations of (env, obs_mode, control_mode, model, seed)."""
     seed_list = seeds if seeds is not None else list(range(n_episodes))
-    loop_grid: list[int | None] = loop_steps_list if loop_steps_list else [None]
 
     all_results: list[EpisodeResult] = []
     completed_keys: set[tuple] = set()
@@ -77,85 +74,79 @@ def run_sweep(
         for obs_mode in obs_modes:
             for control_mode in control_modes:
                 for model in models:
-                    for loop_steps in loop_grid:
-                        for seed in seed_list:
-                            key = (env, obs_mode, control_mode, model, loop_steps, seed)
-                            if key in completed_keys:
-                                loop_tag = f" | k={loop_steps}" if loop_steps is not None else ""
-                                print(f"[{env} | {obs_mode} | {control_mode} | {model}{loop_tag} | s{seed}] SKIP (cached)", flush=True)
-                                continue
+                    for seed in seed_list:
+                        key = (env, obs_mode, control_mode, model, seed)
+                        if key in completed_keys:
+                            print(f"[{env} | {obs_mode} | {control_mode} | {model} | s{seed}] SKIP (cached)", flush=True)
+                            continue
 
-                            cfg = ExperimentConfig(
+                        cfg = ExperimentConfig(
+                            env_name=env,
+                            obs_mode=obs_mode,
+                            control_mode=control_mode,
+                            model=model,
+                            thinking_level=thinking_level,
+                            temperature=temperature,
+                            max_turns=max_turns,
+                            save_video=save_videos,
+                            tool_mode=tool_mode,
+                            base_url=base_url,
+                            max_tokens=max_tokens,
+                            enable_thinking=enable_thinking,
+                        )
+                        try:
+                            result = run_episode(cfg, seed=seed)
+                        except Exception as exc:
+                            result = EpisodeResult(
                                 env_name=env,
                                 obs_mode=obs_mode,
                                 control_mode=control_mode,
                                 model=model,
-                                thinking_level=thinking_level,
-                                temperature=temperature,
-                                max_turns=max_turns,
-                                save_video=save_videos,
+                                seed=seed,
+                                success=False,
+                                turns=0,
+                                sim_steps=0,
+                                wall_clock_s=0.0,
+                                input_tokens=0,
+                                output_tokens=0,
+                                estimated_cost_usd=0.0,
+                                error=str(exc),
                                 tool_mode=tool_mode,
-                                base_url=base_url,
-                                loop_steps=loop_steps,
-                                max_tokens=max_tokens,
-                                enable_thinking=enable_thinking,
                             )
-                            try:
-                                result = run_episode(cfg, seed=seed)
-                            except Exception as exc:
-                                result = EpisodeResult(
-                                    env_name=env,
-                                    obs_mode=obs_mode,
-                                    control_mode=control_mode,
-                                    model=model,
-                                    seed=seed,
-                                    success=False,
-                                    turns=0,
-                                    sim_steps=0,
-                                    wall_clock_s=0.0,
-                                    input_tokens=0,
-                                    output_tokens=0,
-                                    estimated_cost_usd=0.0,
-                                    error=str(exc),
-                                    tool_mode=tool_mode,
-                                    loop_steps=loop_steps,
-                                )
-                            all_results.append(result)
-                            if not result.error:
-                                completed_keys.add(key)
-                            if output_path is not None:
-                                save_results(all_results, output_path=output_path)
+                        all_results.append(result)
+                        if not result.error:
+                            completed_keys.add(key)
+                        if output_path is not None:
+                            save_results(all_results, output_path=output_path)
 
-                            status = "OK" if result.success else (f"ERR({result.error})" if result.error else "FAIL")
-                            loop_tag = f" | k={loop_steps}" if loop_steps is not None else ""
-                            extra = []
-                            if result.llm_latency_s is not None:
-                                extra.append(f"llm={result.llm_latency_s:.2f}s")
-                            if result.tokens_per_s is not None:
-                                extra.append(f"{result.tokens_per_s:.1f}tok/s")
-                            if result.peak_vram_mb is not None:
-                                extra.append(f"vram={result.peak_vram_mb:.0f}MB")
-                            if result.perception_calls:
-                                extra.append(f"perc={result.perception_calls}")
-                            extra_str = f" | {' | '.join(extra)}" if extra else ""
-                            print(
-                                f"[{env} | {obs_mode} | {control_mode} | {model}{loop_tag} | s{seed}] "
-                                f"{status} | turns={result.turns} | time={result.wall_clock_s:.2f}s "
-                                f"| tokens={result.input_tokens + result.output_tokens} "
-                                f"| cost=${result.estimated_cost_usd:.5f}{extra_str}",
-                                flush=True,
-                            )
+                        status = "OK" if result.success else (f"ERR({result.error})" if result.error else "FAIL")
+                        extra = []
+                        if result.llm_latency_s is not None:
+                            extra.append(f"llm={result.llm_latency_s:.2f}s")
+                        if result.tokens_per_s is not None:
+                            extra.append(f"{result.tokens_per_s:.1f}tok/s")
+                        if result.peak_vram_mb is not None:
+                            extra.append(f"vram={result.peak_vram_mb:.0f}MB")
+                        if result.perception_calls:
+                            extra.append(f"perc={result.perception_calls}")
+                        extra_str = f" | {' | '.join(extra)}" if extra else ""
+                        print(
+                            f"[{env} | {obs_mode} | {control_mode} | {model} | s{seed}] "
+                            f"{status} | turns={result.turns} | time={result.wall_clock_s:.2f}s "
+                            f"| tokens={result.input_tokens + result.output_tokens} "
+                            f"| cost=${result.estimated_cost_usd:.5f}{extra_str}",
+                            flush=True,
+                        )
     return all_results
 
 
 def format_summary_table(results: list[EpisodeResult]) -> str:
-    """Aggregate EpisodeResults by (env, obs_mode, control_mode, model, loop_steps) into a Markdown table."""
+    """Aggregate EpisodeResults by (env, obs_mode, control_mode, model) into a Markdown table."""
     groups: dict[tuple[str, str, str, str], list[EpisodeResult]] = defaultdict(list)
     for r in results:
         if r.error:
             continue
-        model_label = f"{r.model}@k={r.loop_steps}" if r.loop_steps is not None else r.model
-        key = (r.env_name, r.obs_mode, r.control_mode, model_label)
+        key = (r.env_name, r.obs_mode, r.control_mode, r.model)
         groups[key].append(r)
 
     has_local_metrics = any(r.llm_latency_s is not None or r.peak_vram_mb is not None for r in results if not r.error)
@@ -230,13 +221,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-turns", type=int, default=15)
     parser.add_argument("--tool-mode", default="auto", choices=["auto", "native", "json"])
     parser.add_argument("--base-url", default=None, help="Override endpoint URL for local/ or vllm/ models.")
-    parser.add_argument("--loop-steps", nargs="+", type=int, default=None, help="Recurrent loop steps for hf/ looped models.")
     parser.add_argument("--max-tokens", type=int, default=None, help="Optional max output tokens per turn.")
     parser.add_argument(
         "--enable-thinking",
         default="auto",
         choices=["auto", "true", "false"],
-        help="Toggle chat-template thinking mode on local/vllm/hf models.",
+        help="Toggle chat-template thinking mode on local/vllm models.",
     )
     parser.add_argument("--output", type=Path, default=None, help="Explicit JSON output file path.")
     parser.add_argument("--resume", action="store_true", help="Skip non-error episodes already present in --output.")
@@ -265,7 +255,6 @@ if __name__ == "__main__":
         temperature=args.temperature,
         tool_mode=args.tool_mode,
         base_url=args.base_url,
-        loop_steps_list=args.loop_steps,
         max_tokens=args.max_tokens,
         enable_thinking=enable_thinking,
         save_videos=args.save_videos,

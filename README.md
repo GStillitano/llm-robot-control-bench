@@ -166,7 +166,7 @@ rua_sandbox/
 ├── config.py                # Experiment configs, task goals, and local L4 model presets
 ├── harness.py               # MuJoCo/robosuite bridge (direct, keypose, skills, 4-DOF yaw, RGB-D tool)
 ├── tools.py                 # Tool schemas for motion control and calibrated RGB-D localization
-├── agent.py                 # Closed-loop agent (llama-server, vLLM, HF, Gemini, Groq) + trace logging
+├── agent.py                 # Closed-loop agent (llama-server, vLLM, Gemini, Groq) + trace logging
 ├── benchmark.py             # Multi-seed sweep runner with incremental checkpointing
 ├── serve_local.py           # llama-server lifecycle manager and preset registry
 ├── run_l4_sweep.py          # Sequential single-GPU runner (loads/unloads one model at a time)

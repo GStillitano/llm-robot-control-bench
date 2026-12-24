@@ -29,11 +29,9 @@ SHORT_NAMES = {
     "groq/openai/gpt-oss-120b": "gpt-oss-120b",
     "gemini-3.5-flash-lite": "gemini-3.5-flash-lite",
     "local/dense-qwen3.8-27b": "Qwen3.8-27B (Dense)",
-    "local/dense-qwen3-vl-4b": "Qwen3-VL-4B (Dense)",
     "local/moe-gemma4-26b-a4b": "Gemma-4-26B-A4B (MoE)",
     "local/looped-inkling2-mini": "Inkling-2-Mini (Looped MoE)",
     "local/hybrid-nemotron3-nano": "Nemotron-3-Nano (Hybrid SSM)",
-    "hf/looped-ouro-2.6b": "Ouro-2.6B (Looped)",
 }
 
 MODEL_ORDER = [
@@ -42,11 +40,9 @@ MODEL_ORDER = [
     "groq/openai/gpt-oss-120b",
     "gemini-3.5-flash-lite",
     "local/dense-qwen3.8-27b",
-    "local/dense-qwen3-vl-4b",
     "local/moe-gemma4-26b-a4b",
     "local/looped-inkling2-mini",
     "local/hybrid-nemotron3-nano",
-    "hf/looped-ouro-2.6b",
 ]
 
 MODEL_COLORS = {
@@ -55,11 +51,9 @@ MODEL_COLORS = {
     "groq/openai/gpt-oss-120b": "#264653",
     "gemini-3.5-flash-lite": "#e9a020",
     "local/dense-qwen3.8-27b": "#1d3557",
-    "local/dense-qwen3-vl-4b": "#457b9d",
     "local/moe-gemma4-26b-a4b": "#2a9d8f",
     "local/looped-inkling2-mini": "#e76f51",
     "local/hybrid-nemotron3-nano": "#7b2cbf",
-    "hf/looped-ouro-2.6b": "#e9a020",
 }
 
 FALLBACK_PALETTE = [
@@ -75,18 +69,13 @@ FALLBACK_PALETTE = [
 
 
 def _model_label(r: dict) -> str:
-    base = r["model"]
-    k = r.get("loop_steps")
-    return f"{base}@k={k}" if k is not None else base
+    return r["model"]
 
 
 def _short_name(model_key: str) -> str:
     if model_key in SHORT_NAMES:
         return SHORT_NAMES[model_key]
-    if "@k=" in model_key:
-        base, suffix = model_key.split("@k=", 1)
-        return f"{_short_name(base)} (k={suffix})"
-    for prefix in ("local/", "vllm/", "hf/", "ollama/", "groq/", "openrouter/"):
+    for prefix in ("local/", "vllm/", "ollama/", "groq/", "openrouter/"):
         if model_key.startswith(prefix):
             stripped = model_key[len(prefix):]
             if stripped in LOCAL_MODEL_PRESETS:
@@ -99,9 +88,6 @@ def _short_name(model_key: str) -> str:
 def _model_color(model_key: str, idx: int) -> str:
     if model_key in MODEL_COLORS:
         return MODEL_COLORS[model_key]
-    base = model_key.split("@k=", 1)[0]
-    if base in MODEL_COLORS:
-        return MODEL_COLORS[base]
     return FALLBACK_PALETTE[idx % len(FALLBACK_PALETTE)]
 
 
@@ -625,13 +611,6 @@ def plot_thinking_ablation(
     Right: Mean LLM latency per episode (OFF vs. ON) per architecture.
     """
     fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.6))
-
-    # Panel A: Grouped SR comparison for the 2 toggleable multimodal models (Qwen3.8 & Gemma-4) + Nemotron on text
-    groups = [
-        ("skills\n(text + vis)", [("text", "skills"), ("vision_tools", "skills")], ["local/dense-qwen3.8-27b", "local/moe-gemma4-26b-a4b"]),
-        ("text\nkeypose", [("text", "keypose")], ["local/dense-qwen3.8-27b", "local/moe-gemma4-26b-a4b", "local/hybrid-nemotron3-nano"]),
-        ("vision_tools\nkeypose", [("vision_tools", "keypose")], ["local/dense-qwen3.8-27b", "local/moe-gemma4-26b-a4b"]),
-    ]
 
     # Plot per-model paired bars (OFF vs ON) for clean visual clarity
     bars_spec = [

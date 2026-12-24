@@ -134,7 +134,7 @@ def test_local_server_end_to_end_and_resume() -> None:
         model = payload["model"]
 
         # Case A: Native tool calling on Lift | text | skills
-        if model == "dense-qwen3-vl-4b" and "tools" in payload:
+        if model == "dense-qwen3.8-27b" and "tools" in payload:
             st = _extract_state_from_last_user_msg(payload)
             x, y, z = st["objects"]["red_cube"]
             return {
@@ -219,7 +219,7 @@ def test_local_server_end_to_end_and_resume() -> None:
                 env_name="Lift",
                 obs_mode="text",
                 control_mode="skills",
-                model="local/dense-qwen3-vl-4b",
+                model="local/dense-qwen3.8-27b",
                 base_url=base_url,
             ),
             seed=0,
@@ -294,7 +294,7 @@ def test_local_server_end_to_end_and_resume() -> None:
                 envs=["Lift"],
                 obs_modes=["text"],
                 control_modes=["skills"],
-                models=["local/dense-qwen3-vl-4b"],
+                models=["local/dense-qwen3.8-27b"],
                 n_episodes=2,
                 base_url=base_url,
                 output_path=out_json,
@@ -308,7 +308,7 @@ def test_local_server_end_to_end_and_resume() -> None:
                 envs=["Lift"],
                 obs_modes=["text"],
                 control_modes=["skills"],
-                models=["local/dense-qwen3-vl-4b"],
+                models=["local/dense-qwen3.8-27b"],
                 n_episodes=2,
                 base_url=base_url,
                 output_path=out_json,
@@ -318,7 +318,7 @@ def test_local_server_end_to_end_and_resume() -> None:
             assert len(recorded_requests) == calls_after_first, "Resume should skip cached episodes!"
 
             table = format_summary_table(second_run)
-            assert "Avg LLM (s)" in table and "local/dense-qwen3-vl-4b" in table
+            assert "Avg LLM (s)" in table and "local/dense-qwen3.8-27b" in table
 
             if plot_results is not None:
                 records = plot_results.load_records([str(out_json)])
@@ -471,16 +471,15 @@ def test_rgbd_backprojection_and_vision_tools_loop() -> None:
 
 
 def test_serve_local_presets() -> None:
+    assert "dense-qwen3.8-27b" in LOCAL_MODEL_PRESETS
     assert "looped-inkling2-mini" in LOCAL_MODEL_PRESETS
     assert "moe-gemma4-26b-a4b" in LOCAL_MODEL_PRESETS
-    assert "dense-qwen3-vl-4b" in LOCAL_MODEL_PRESETS
     assert "hybrid-nemotron3-nano" in LOCAL_MODEL_PRESETS
     for pid, preset in LOCAL_MODEL_PRESETS.items():
-        if preset.backend == "llama_server":
-            cmd = build_llama_server_cmd(preset, enable_vision=False)
-            assert "-hf" in cmd and preset.hf_repo in cmd and "--jinja" in cmd
-            if preset.supports_vision:
-                assert "--no-mmproj" in cmd
+        cmd = build_llama_server_cmd(preset, enable_vision=False)
+        assert "-hf" in cmd and preset.hf_repo in cmd and "--jinja" in cmd
+        if preset.supports_vision:
+            assert "--no-mmproj" in cmd
 
 
 if __name__ == "__main__":

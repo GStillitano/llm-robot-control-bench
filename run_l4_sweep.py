@@ -5,15 +5,14 @@ stops the server to release VRAM, and advances to the next architecture.
 
 Example:
   MUJOCO_GL=osmesa python3 run_l4_sweep.py \\
-    --presets dense-qwen3-vl-4b moe-gemma4-26b-a4b looped-inkling2-mini hybrid-nemotron3-nano \\
-    --envs Lift Stack --obs-modes text --control-modes direct keypose skills --episodes 3
+    --presets dense-qwen3.8-27b moe-gemma4-26b-a4b looped-inkling2-mini hybrid-nemotron3-nano \\
+    --envs Stack PickPlaceCan --obs-modes text vision_tools --control-modes keypose skills --episodes 5
 """
 
 import argparse
 from pathlib import Path
 import time
 
-from agent import clear_hf_cache
 from benchmark import RESULTS_DIR, format_summary_table, load_existing_results, run_sweep, save_results
 from config import LOCAL_MODEL_PRESETS
 from serve_local import build_llama_server_cmd, start_preset_server, stop_server
@@ -50,7 +49,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--tool-mode", default="auto", choices=["auto", "native", "json"])
     parser.add_argument("--enable-thinking", default="auto", choices=["auto", "true", "false"])
-    parser.add_argument("--loop-steps", nargs="+", type=int, default=None, help="Loop steps for hf/ looped presets.")
     parser.add_argument("--llama-server-bin", default="llama-server")
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--ctx-size", type=int, default=None, help="Override context length for all llama-server presets.")
@@ -77,33 +75,6 @@ def main() -> None:
         print(f"\n=== Preset: {preset_id} ({preset.arch_family} | {preset.display_name}) ===", flush=True)
         if preset.notes:
             print(f"    Notes: {preset.notes}", flush=True)
-
-        if preset.backend == "hf":
-            model_name = f"hf/{preset_id}"
-            if args.dry_run:
-                print(f"  [dry-run] hf in-process: model={model_name}, obs={active_obs}, loop_steps={args.loop_steps}")
-                continue
-            try:
-                run_sweep(
-                    envs=args.envs,
-                    obs_modes=active_obs,
-                    control_modes=args.control_modes,
-                    models=[model_name],
-                    n_episodes=args.episodes,
-                    seeds=args.seeds,
-                    max_turns=args.max_turns,
-                    temperature=args.temperature,
-                    tool_mode=args.tool_mode,
-                    loop_steps_list=args.loop_steps,
-                    max_tokens=args.max_tokens,
-                    enable_thinking=enable_thinking,
-                    save_videos=args.save_videos,
-                    output_path=args.output,
-                    resume=True,
-                )
-            finally:
-                clear_hf_cache()
-            continue
 
         need_vision = any(m in ("vision", "vision_tools") for m in active_obs)
         if args.dry_run:

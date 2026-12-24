@@ -11,7 +11,7 @@ ToolMode = Literal["auto", "native", "json"]
 
 @dataclass(frozen=True)
 class LocalModelPreset:
-    """Verified metadata and default llama-server/HF serving recipe for an L4 (24 GB) model."""
+    """Verified metadata and default llama-server serving recipe for an L4 (24 GB) model."""
 
     preset_id: str
     arch_family: str
@@ -19,7 +19,6 @@ class LocalModelPreset:
     total_params_b: float
     active_params_b: float
     supports_vision: bool
-    backend: Literal["llama_server", "vllm", "hf"]
     hf_repo: str
     ctx_size: int = 16384
     default_tool_mode: ToolMode = "native"
@@ -27,7 +26,7 @@ class LocalModelPreset:
     notes: str = ""
 
 
-# Focused 4-architecture L4 matrix (~25-32B total, ~16-20 GB Q4 VRAM) + optional 4B/looped ablations.
+# Focused 4-architecture L4 matrix (~25-32B total, ~16-18 GB Q4 VRAM).
 LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
     "dense-qwen3.8-27b": LocalModelPreset(
         preset_id="dense-qwen3.8-27b",
@@ -36,28 +35,14 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         total_params_b=27.8,
         active_params_b=27.8,
         supports_vision=True,
-        backend="llama_server",
         hf_repo="unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M",
         ctx_size=12288,
         default_tool_mode="native",
         extra_server_args=(),
         notes=(
             "Same model as the Groq API baseline (16.56 GB UD-Q4_K_M + 0.93 GB mmproj). "
-            "3:1 Gated DeltaNet + full attention keeps KV cache small on 24 GB L4; thinking enabled by default."
+            "3:1 Gated DeltaNet + full attention keeps KV cache small on 24 GB L4."
         ),
-    ),
-    "dense-qwen3-vl-4b": LocalModelPreset(
-        preset_id="dense-qwen3-vl-4b",
-        arch_family="Dense Transformer",
-        display_name="Qwen3-VL-4B",
-        total_params_b=4.0,
-        active_params_b=4.0,
-        supports_vision=True,
-        backend="llama_server",
-        hf_repo="Qwen/Qwen3-VL-4B-Instruct-GGUF:Q4_K_M",
-        ctx_size=16384,
-        default_tool_mode="native",
-        notes="Optional active-parameter-matched (~4B) dense multimodal baseline (~3 GB Q4_K_M; ~8 GB BF16).",
     ),
     "moe-gemma4-26b-a4b": LocalModelPreset(
         preset_id="moe-gemma4-26b-a4b",
@@ -66,7 +51,6 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         total_params_b=25.2,
         active_params_b=3.8,
         supports_vision=True,
-        backend="llama_server",
         hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_M",
         ctx_size=16384,
         default_tool_mode="native",
@@ -79,13 +63,12 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         total_params_b=26.4,
         active_params_b=3.4,
         supports_vision=True,
-        backend="llama_server",
         hf_repo="unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M",
         ctx_size=12288,
         default_tool_mode="json",
         notes=(
             "24 physical layers with middle 12 looped 3x (48 logical layers; 16.61 GB UD-Q4_K_M + 0.64 GB mmproj). "
-            "Mainline llama.cpp (post-Nov 2026) supports inkling2 + indexed-bias FlashAttention."
+            "Always-thinking model; uses single-tool JSON mode under llama-server."
         ),
     ),
     "hybrid-nemotron3-nano": LocalModelPreset(
@@ -95,25 +78,11 @@ LOCAL_MODEL_PRESETS: dict[str, LocalModelPreset] = {
         total_params_b=31.6,
         active_params_b=3.2,
         supports_vision=False,
-        backend="llama_server",
         hf_repo="unsloth/Nemotron-3-Nano-30B-A3B-GGUF:IQ4_XS",
         ctx_size=12288,
         default_tool_mode="native",
         extra_server_args=(),
         notes="Hybrid Mamba-2 SSM + Attention + MoE (18.17 GB IQ4_XS fits 23 GiB L4; Q4_K_M is 24.57 GB and OOMs).",
-    ),
-    "looped-ouro-2.6b": LocalModelPreset(
-        preset_id="looped-ouro-2.6b",
-        arch_family="Pure Looped Transformer",
-        display_name="Ouro-2.6B-Thinking",
-        total_params_b=2.6,
-        active_params_b=2.6,
-        supports_vision=False,
-        backend="hf",
-        hf_repo="ByteDance/Ouro-2.6B-Thinking",
-        ctx_size=8192,
-        default_tool_mode="json",
-        notes="Optional BF16 (~5.2 GB) loop-depth ablation sweeping total_ut_steps in {1, 2, 3, 4}.",
     ),
 }
 
@@ -163,7 +132,6 @@ class ExperimentConfig:
     save_video: bool = False
     tool_mode: ToolMode = "auto"
     base_url: str | None = None
-    loop_steps: int | None = None
     max_tokens: int | None = None
     enable_thinking: bool | None = None
 
@@ -188,7 +156,6 @@ class EpisodeResult:
     tokens_per_s: float | None = None
     peak_vram_mb: float | None = None
     tool_mode: str | None = None
-    loop_steps: int | None = None
     perception_calls: int = 0
 
     def to_dict(self) -> dict:

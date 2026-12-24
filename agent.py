@@ -1,17 +1,15 @@
 """Closed-loop LLM Robot-Use Agent supporting multiple observation, control, and backend modes.
 
 Compares:
-  - Observation modes: text (structured 3D state) vs. vision (front + wrist RGB)
+  - Observation modes: text (structured 3D state), vision (front + wrist RGB), vision_tools (RGB + RGB-D tool)
   - Control modes:     direct (move_ee) vs. keypose (move_to_pose) vs. skills (pick/place)
   - Backends:
-      * Gemini Interactions API (default, e.g. gemini-3.5-flash-lite)
+      * Gemini Interactions API (e.g. gemini-3.5-flash-lite)
       * OpenAI-compatible HTTP APIs: groq/, openrouter/, ollama/, local/ (llama-server), vllm/
-      * In-process Hugging Face Transformers: hf/<repo_id> (including looped models like Ouro/Huginn)
 """
 
 import argparse
 import base64
-import inspect
 import io
 import json
 import os
@@ -45,21 +43,6 @@ from tools import get_openai_tools, get_tools
 
 _THINK_BLOCK_RE = re.compile(r"<(?:think|thought)>.*?</(?:think|thought)>", re.IGNORECASE | re.DOTALL)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
-_HF_MODEL_CACHE: dict[tuple[str, int | None], tuple] = {}
-
-
-def clear_hf_cache() -> None:
-    """Release cached in-process Hugging Face models and free GPU VRAM."""
-    _HF_MODEL_CACHE.clear()
-    try:
-        import gc
-        import torch
-
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except ImportError:
-        pass
 
 
 def sample_gpu_vram_mb() -> float | None:
@@ -342,8 +325,6 @@ def _resolve_tool_mode(config: ExperimentConfig, prefix: str, model_id: str) -> 
     if config.tool_mode in ("native", "json"):
         return config.tool_mode
     if prefix == "groq/" and "qwen" in model_id.lower():
-        return "json"
-    if prefix == "hf/":
         return "json"
     if model_id in LOCAL_MODEL_PRESETS:
         return LOCAL_MODEL_PRESETS[model_id].default_tool_mode
@@ -695,209 +676,12 @@ def _run_openai_compat_episode(config: ExperimentConfig, seed: int = 0) -> Episo
         tokens_per_s=tok_s,
         peak_vram_mb=round(peak_vram_mb, 1) if peak_vram_mb is not None else None,
         tool_mode=effective_tool_mode,
-        loop_steps=config.loop_steps,
         perception_calls=perception_calls,
-    )
-
-
-def _load_hf_model(repo_id: str, loop_steps: int | None):
-    """Load and cache a Hugging Face CausalLM model (supports looped models like Ouro and Huginn)."""
-    cache_key = (repo_id, loop_steps)
-    if cache_key in _HF_MODEL_CACHE:
-        return _HF_MODEL_CACHE[cache_key]
-
-    import torch
-    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
-
-    model_cfg = AutoConfig.from_pretrained(repo_id, trust_remote_code=True)
-    if loop_steps is not None and hasattr(model_cfg, "total_ut_steps"):
-        model_cfg.total_ut_steps = loop_steps
-
-    tokenizer = AutoTokenizer.from_pretrained(repo_id, trust_remote_code=True)
-    if tokenizer.pad_token_id is None and tokenizer.eos_token_id is not None:
-        tokenizer.pad_token_id = tokenizer.eos_token_id
-
-    dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16
-    model = AutoModelForCausalLM.from_pretrained(
-        repo_id,
-        config=model_cfg,
-        trust_remote_code=True,
-        torch_dtype=dtype if torch.cuda.is_available() else torch.float32,
-        device_map="auto" if torch.cuda.is_available() else None,
-    )
-    model.eval()
-    _HF_MODEL_CACHE[cache_key] = (model, tokenizer)
-    return model, tokenizer
-
-
-def _run_hf_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
-    """Run one seeded episode using an in-process Hugging Face model (e.g., looped Ouro/Huginn)."""
-    import torch
-
-    raw_id = config.model[len("hf/"):]
-    repo_id = LOCAL_MODEL_PRESETS[raw_id].hf_repo if raw_id in LOCAL_MODEL_PRESETS else raw_id
-    if config.obs_mode == "vision":
-        raise ValueError(
-            f"In-process hf/ backend currently supports obs_mode='text' (got 'vision' for {config.model}). "
-            "Use local/ (llama-server) or vllm/ for multimodal models."
-        )
-
-    model, tokenizer = _load_hf_model(repo_id, config.loop_steps)
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
-
-    harness = RobotHarness(
-        env_name=config.env_name,
-        horizon=config.horizon,
-        render_obs=False,
-        record_video=config.save_video,
-    )
-    t_reset = time.perf_counter()
-    obs = harness.reset(seed=seed)
-    sim_time_s = time.perf_counter() - t_reset
-
-    t0 = time.perf_counter()
-    llm_latency_s = 0.0
-    total_in_tokens = 0
-    total_out_tokens = 0
-    turns = 0
-    tool_map = build_tool_map(harness, config.control_mode)
-
-    system_prompt = _append_json_tool_instructions(build_system_instruction(config), config.control_mode)
-    messages: list[dict] = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"Initial scene. {TASK_GOALS[config.env_name]}\n{json.dumps(harness.get_text_state())}"},
-    ]
-
-    gen_sig = inspect.signature(model.generate)
-    max_new_tokens = config.max_tokens or 512
-
-    try:
-        for _ in range(config.max_turns):
-            template_kwargs: dict = {
-                "tokenize": True,
-                "add_generation_prompt": True,
-                "return_tensors": "pt",
-            }
-            if config.enable_thinking is not None:
-                template_kwargs["enable_thinking"] = config.enable_thinking
-            try:
-                encoded = tokenizer.apply_chat_template(messages, **template_kwargs)
-            except TypeError:
-                template_kwargs.pop("enable_thinking", None)
-                encoded = tokenizer.apply_chat_template(messages, **template_kwargs)
-
-            if isinstance(encoded, torch.Tensor):
-                input_ids = encoded.to(model.device)
-                attn_mask = torch.ones_like(input_ids)
-            else:
-                input_ids = encoded["input_ids"].to(model.device)
-                attn_mask = encoded.get("attention_mask")
-                attn_mask = attn_mask.to(model.device) if attn_mask is not None else torch.ones_like(input_ids)
-
-            in_tok = int(input_ids.shape[-1])
-            gen_kwargs: dict = {
-                "input_ids": input_ids,
-                "attention_mask": attn_mask,
-                "max_new_tokens": max_new_tokens,
-                "do_sample": config.temperature > 0.0,
-                "pad_token_id": tokenizer.pad_token_id,
-            }
-            if config.temperature > 0.0:
-                gen_kwargs["temperature"] = config.temperature
-            if config.loop_steps is not None and "num_steps" in gen_sig.parameters:
-                gen_kwargs["num_steps"] = config.loop_steps
-
-            torch.manual_seed(seed + turns)
-            t_llm = time.perf_counter()
-            with torch.no_grad():
-                output_ids = model.generate(**gen_kwargs)
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            llm_latency_s += time.perf_counter() - t_llm
-            turns += 1
-
-            new_tokens = output_ids[0][in_tok:]
-            out_tok = int(new_tokens.shape[-1])
-            total_in_tokens += in_tok
-            total_out_tokens += out_tok
-
-            raw_content = tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
-            messages.append({"role": "assistant", "content": raw_content})
-
-            try:
-                fn_name, args = parse_json_tool_call(raw_content)
-                new_obs, tool_text, dt_sim, _ = _execute_tool(tool_map, harness, "text", fn_name, args)
-                sim_time_s += dt_sim
-                if new_obs is not None:
-                    obs = new_obs
-            except ValueError as exc:
-                tool_text = f"Tool call error: {exc}"
-
-            if obs["success"] or harness.done:
-                break
-            messages.append({"role": "user", "content": f"Tool result:\n{tool_text}"})
-    finally:
-        if trace_dir_env:
-            t_dir = Path(trace_dir_env)
-            t_dir.mkdir(parents=True, exist_ok=True)
-            safe_model = config.model.replace("/", "_")
-            think_tag = "auto" if config.enable_thinking is None else ("on" if config.enable_thinking else "off")
-            t_path = t_dir / f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_think-{think_tag}_s{seed}.json"
-            t_path.write_text(json.dumps({
-                "env_name": config.env_name,
-                "obs_mode": config.obs_mode,
-                "control_mode": config.control_mode,
-                "model": config.model,
-                "enable_thinking": config.enable_thinking,
-                "seed": seed,
-                "success": bool(obs["success"]),
-                "turns": turns,
-                "perception_calls": perception_calls,
-                "input_tokens": total_in_tokens,
-                "output_tokens": total_out_tokens,
-                "trace": trace_turns,
-            }, indent=2))
-        if config.save_video:
-            safe_model = config.model.replace("/", "_")
-            suffix = f"_k{config.loop_steps}" if config.loop_steps is not None else ""
-            video_name = f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}{suffix}_s{seed}.mp4"
-            harness.save_video(Path(__file__).parent / "outputs" / video_name)
-        harness.close()
-
-    peak_vram_mb = (
-        round(torch.cuda.max_memory_allocated() / 1_000_000.0, 1)
-        if torch.cuda.is_available()
-        else None
-    )
-    tok_s = round(total_out_tokens / llm_latency_s, 2) if llm_latency_s > 0 and total_out_tokens > 0 else None
-
-    return EpisodeResult(
-        env_name=config.env_name,
-        obs_mode=config.obs_mode,
-        control_mode=config.control_mode,
-        model=config.model,
-        seed=seed,
-        success=bool(obs["success"]),
-        turns=turns,
-        sim_steps=harness.sim_steps,
-        wall_clock_s=round(time.perf_counter() - t0, 3),
-        input_tokens=total_in_tokens,
-        output_tokens=total_out_tokens,
-        estimated_cost_usd=0.0,
-        llm_latency_s=round(llm_latency_s, 3),
-        sim_time_s=round(sim_time_s, 3),
-        tokens_per_s=tok_s,
-        peak_vram_mb=peak_vram_mb,
-        tool_mode="json",
-        loop_steps=config.loop_steps,
     )
 
 
 def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
     """Run one seeded episode and return structured metrics (success, time, tokens, cost, VRAM)."""
-    if config.model.startswith("hf/"):
-        return _run_hf_episode(config, seed=seed)
     if config.model.startswith(tuple(OPENAI_COMPAT_PROVIDERS)):
         return _run_openai_compat_episode(config, seed=seed)
 
@@ -978,26 +762,6 @@ def run_episode(config: ExperimentConfig, seed: int = 0) -> EpisodeResult:
             next_input = function_results
             prev_id = interaction.id
     finally:
-        if trace_dir_env:
-            t_dir = Path(trace_dir_env)
-            t_dir.mkdir(parents=True, exist_ok=True)
-            safe_model = config.model.replace("/", "_")
-            think_tag = "auto" if config.enable_thinking is None else ("on" if config.enable_thinking else "off")
-            t_path = t_dir / f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{safe_model}_think-{think_tag}_s{seed}.json"
-            t_path.write_text(json.dumps({
-                "env_name": config.env_name,
-                "obs_mode": config.obs_mode,
-                "control_mode": config.control_mode,
-                "model": config.model,
-                "enable_thinking": config.enable_thinking,
-                "seed": seed,
-                "success": bool(obs["success"]),
-                "turns": turns,
-                "perception_calls": perception_calls,
-                "input_tokens": total_in_tokens,
-                "output_tokens": total_out_tokens,
-                "trace": trace_turns,
-            }, indent=2))
         if config.save_video:
             video_name = f"{config.env_name}_{config.obs_mode}_{config.control_mode}_{config.model}_s{seed}.mp4"
             harness.save_video(Path(__file__).parent / "outputs" / video_name)
@@ -1038,13 +802,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-turns", type=int, default=15)
     parser.add_argument("--tool-mode", default="auto", choices=["auto", "native", "json"])
     parser.add_argument("--base-url", default=None, help="Override endpoint URL for local/ or vllm/ models.")
-    parser.add_argument("--loop-steps", type=int, default=None, help="Recurrent loop count for hf/ looped models.")
     parser.add_argument("--max-tokens", type=int, default=None, help="Optional max output tokens per turn.")
     parser.add_argument(
         "--enable-thinking",
         default="auto",
         choices=["auto", "true", "false"],
-        help="Toggle chat-template thinking mode on local/vllm/hf models.",
+        help="Toggle chat-template thinking mode on local/vllm models.",
     )
     parser.add_argument("--save-video", action="store_true")
     return parser.parse_args()
@@ -1064,7 +827,6 @@ if __name__ == "__main__":
         save_video=args.save_video,
         tool_mode=args.tool_mode,
         base_url=args.base_url,
-        loop_steps=args.loop_steps,
         max_tokens=args.max_tokens,
         enable_thinking=enable_thinking,
     )

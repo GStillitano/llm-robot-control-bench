@@ -102,11 +102,6 @@ def start_preset_server(
     if preset_id not in LOCAL_MODEL_PRESETS:
         raise KeyError(f"Unknown preset '{preset_id}'. Available: {sorted(LOCAL_MODEL_PRESETS)}")
     preset = LOCAL_MODEL_PRESETS[preset_id]
-    if preset.backend != "llama_server":
-        raise ValueError(
-            f"Preset '{preset_id}' uses backend='{preset.backend}', not 'llama_server'. "
-            f"Run it directly with --models hf/{preset_id}."
-        )
 
     resolved_bin = shutil.which(llama_server_bin) or llama_server_bin
     cmd = build_llama_server_cmd(
@@ -162,14 +157,14 @@ def stop_server(proc: subprocess.Popen | None, grace_s: float = 10.0) -> None:
 
 def format_preset_table() -> str:
     lines = [
-        "| Preset ID | Architecture | Model | Total / Active | Vision | Default Tool Mode | Backend |",
-        "| :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
+        "| Preset ID | Architecture | Model | Total / Active | Vision | Default Tool Mode |",
+        "| :--- | :--- | :--- | :---: | :---: | :---: |",
     ]
     for p in LOCAL_MODEL_PRESETS.values():
         vis = "yes" if p.supports_vision else "text-only"
         lines.append(
             f"| `{p.preset_id}` | {p.arch_family} | `{p.display_name}` | "
-            f"{p.total_params_b:.1f}B / {p.active_params_b:.1f}B | {vis} | `{p.default_tool_mode}` | `{p.backend}` |"
+            f"{p.total_params_b:.1f}B / {p.active_params_b:.1f}B | {vis} | `{p.default_tool_mode}` |"
         )
     return "\n".join(lines)
 
@@ -190,9 +185,7 @@ if __name__ == "__main__":
         print(format_preset_table())
     else:
         preset = LOCAL_MODEL_PRESETS[args.preset]
-        if preset.backend != "llama_server":
-            print(f"Preset '{args.preset}' uses in-process Hugging Face backend: --models hf/{args.preset}")
-        elif args.dry_run:
+        if args.dry_run:
             cmd = build_llama_server_cmd(
                 preset,
                 llama_server_bin=args.llama_server_bin,
