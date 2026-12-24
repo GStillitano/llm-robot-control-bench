@@ -643,8 +643,8 @@ def plot_thinking_ablation(
     axes[0].axvline(2.5, color="#bbb", linestyle=":", linewidth=1.1)
     axes[0].axvline(4.5, color="#bbb", linestyle=":", linewidth=1.1)
     axes[0].text(1.0, 113, "High-level skills", ha="center", fontsize=8.1, color="#444", style="italic")
-    axes[0].text(3.5, 113, "Clean text keypose", ha="center", fontsize=8.1, color="#444", style="italic")
-    axes[0].text(5.5, 113, "Noisy RGB-D keypose", ha="center", fontsize=8.1, color="#444", style="italic")
+    axes[0].text(3.5, 113, "Oracle text keypose", ha="center", fontsize=8.1, color="#444", style="italic")
+    axes[0].text(5.5, 113, "RGB-D + vision keypose", ha="center", fontsize=8.1, color="#444", style="italic")
 
     axes[0].set_title("Success Rate: Thinking OFF vs. Thinking ON", fontsize=10.5, fontweight="bold", pad=12)
     axes[0].set_ylabel("Success Rate (%)", fontsize=10)

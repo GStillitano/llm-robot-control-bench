@@ -12,7 +12,7 @@ A reproducible MuJoCo / `robosuite` benchmark for evaluating **open-weights LLMs
 
 ## Benchmark Setup
 
-Every configuration runs with deterministic per-seed MuJoCo resets and `temperature = 0.0`, totaling **321 clean, zero-error L4 episodes** across three stages:
+Every configuration runs with deterministic per-seed MuJoCo resets and `temperature = 0.0`, totaling **321 unique, zero-error L4 episodes** across three stages (72 in Experiment 1, 129 in Experiment 2, and 120 new episodes in Experiment 3 that pair with Experiment 2's 120 Thinking-ON episodes):
 
 - **Tasks:** `Lift` (single-step cube grasp), `Stack` (two-cube stacking), and `PickPlaceCan` (wide-workspace grasp and bin placement). A 4-DOF `NutAssemblyRound` task is also included and oracle-verified.
 - **Observation Modes:**
@@ -30,7 +30,7 @@ Every configuration runs with deterministic per-seed MuJoCo resets and `temperat
 
 ## Experiment 1: Control Scaling Across Four Architectures (`text`, 72 Runs)
 
-This stage compares all four architectures on `Lift` and `Stack` across `direct`, `keypose`, and `skills` (`N = 3` seeds per configuration). Here `Qwen3.8` and `Nemotron` ran without thinking while `Inkling` and `Gemma-4` used default thinking; Experiment 3 tests both thinking modes directly.
+This stage serves as a default-setting control-scaling and hardware-throughput baseline across all four architectures on `Lift` and `Stack` (`direct`, `keypose`, and `skills`; `N = 3` seeds per configuration). Because `Qwen3.8` and `Nemotron` ran with Thinking OFF while `Inkling` and `Gemma-4` ran with default Thinking ON, architecture and reasoning mode are entangled here; Experiment 3 separates them directly.
 
 | Model | Architecture | Overall SR | Avg Turns | Avg LLM Latency | Decode Speed | Peak VRAM |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -43,9 +43,9 @@ This stage compares all four architectures on `Lift` and `Stack` across `direct`
 
 ![Success Rate vs Tokens and Latency on L4](assets/l4/latency_vs_success.png)
 
-- **High-level skills equalize accuracy and expose hardware speed.** Every architecture reaches 100% under `skills`, with `Nemotron-3-Nano` completing episodes in just 1.3 s on average—more than five times faster than dense `Qwen3.8-27B`.
-- **Decode speed tracks active parameters.** Throughput rises cleanly from dense `Qwen3.8` (13.2 tok/s) to looped `Inkling` (39.7 tok/s), sparse `Gemma-4` (51.8 tok/s), and hybrid `Nemotron` (67.5 tok/s).
-- **Low-level control separates architectures.** Only `Inkling-2-Mini` solved all 18 episodes including `Stack` under `direct` control. Self-hosting `Qwen3.8-27B` also lifted `Stack` under `keypose` from 33% on the earlier Groq API run to 100%, confirming the earlier drop was a remote tool-parser bug.
+- **High-level skills equalize accuracy and expose hardware speed.** Every architecture reaches 100% under `skills`, with `Nemotron-3-Nano` completing episodes in 1.3 s on average—more than five times faster than dense `Qwen3.8-27B` (7.0 s).
+- **Sparse MoE models decode 3–5× faster than dense, while layer looping adds overhead.** At matched VRAM, dense `Qwen3.8` (27.8B active) runs at 13.2 tok/s, while the three sparse models (3.2–3.8B active) run much faster: `Inkling-2-Mini` (3.4B active, 39.7 tok/s), `Gemma-4` (3.8B active, 51.8 tok/s), and `Nemotron` (3.2B active, 67.5 tok/s). `Inkling` is slower than `Gemma-4` despite fewer active parameters, plausibly because its middle layers execute three times per token.
+- **Low-level control separates models under default settings.** Only `Inkling-2-Mini` solved all 18 episodes including `Stack` under `direct` control, while sparse `Nemotron-3-Nano` was the weakest overall (44%). Self-hosting `Qwen3.8-27B` also saw `Stack` `keypose` rise from 33% on the earlier Groq API run to 100%, though that comparison rests on 3 episodes and also changed serving mode (JSON vs. native tool calling), temperature (`0.2` vs. `0.0`), and quantization.
 
 ---
 
@@ -73,30 +73,35 @@ Moving beyond `Lift`, this stage evaluates the three multimodal models with thin
 
 ![Modality Comparison and Latency Pareto on L4](assets/l4_v2/modality_comparison.png)
 
-- **Raw RGB fails across all models; calibrated RGB-D restores near-oracle accuracy.** None of the three VLMs solved a single `Stack` episode from RGB images alone (0/9). Adding `get_object_position` lifted `skills` success from 0% to 97% (29/30), at a cost of 1.3 to 3.0 extra turns and roughly 2–3× more tokens than oracle `text`.
-- **Parallel tool calling matters when turns are tight.** `Qwen3.8-27B` batched both RGB-D queries in one turn and reached 95% (19/20) across `vision_tools`. `Inkling-2-Mini` tied `Qwen3.8` overall (87.5%) at less than half the latency (54.8 s vs. 131.5 s), and every one of its 5 failures happened on `Stack` `vision_tools` `keypose` when sequential single-tool JSON calls exhausted the 14-turn budget.
+- **Calibrated RGB-D tools match near-oracle `skills` accuracy at a modest turn overhead.** Across `Stack` and `PickPlaceCan`, `vision_tools` reaches 97% (29/30; 14/15 on `Stack` alone), close to oracle `text` (30/30), at a cost of 1.3 to 3.0 extra turns and roughly 2–3× more tokens.
+- **Raw `vision` baseline caveat (0/9 on `Stack` `skills`).** None of the three models solved `Stack` from raw RGB images alone, but this baseline was largely confounded by its 1,024-token per-turn cap: `Qwen3.8` (1 turn, 1,024 output tokens) and `Inkling` (6 turns, 6 × 1,024 output tokens) hit the cap inside thinking before moving the robot (`sim_time < 0.5 s`). Only `Gemma-4` actually executed robot motions here (3 turns, ~670 output tokens per turn, then stopping without solving), while `Inkling` moved the robot in an earlier uncapped diagnostic run and still scored 0/8.
+- **Parallel tool calling matters when turns are tight.** `Qwen3.8-27B` batched both RGB-D queries in one turn and reached 95% (19/20) across `vision_tools`. Every one of `Inkling`'s five failures occurred on `Stack` `vision_tools` `keypose`, where single-tool JSON mode forced sequential perception turns and hit the 14-turn budget.
+- **Visual feedback complicates the `vision_tools` vs. `text` comparison.** Under Thinking ON `keypose`, `vision_tools` actually outscored oracle `text` for both `Qwen3.8` (9/10 vs. 6/10) and `Gemma-4` (6/10 vs. 5/10). Beyond small-sample noise (`n = 10`), `vision_tools` gives the model front and wrist RGB images after each move to verify grasps visually, and differs slightly in prompt wording and object reference points (visible-surface bounding-box midpoints vs. simulator body centers).
 
 ---
 
-## Experiment 3: Complete Thinking OFF vs. Thinking ON Ablation (240 Runs)
+## Experiment 3: Complete Thinking OFF vs. Thinking ON Ablation (240-Run Matrix: 120 New + 120 from Exp. 2)
 
-To test whether explicit reasoning helps or merely causes overthinking, we completed the symmetric **Thinking OFF vs. Thinking ON** matrix on `Stack` and `PickPlaceCan` (`keypose` and `skills`, `N = 5` seeds). Every Thinking-OFF run was probed beforehand to verify zero reasoning tokens were emitted. Live probing confirmed that `Inkling-2-Mini` is an **always-thinking** model with no Thinking-OFF mode.
+To measure when explicit reasoning helps versus when it adds latency or overthinking, we ran 120 new episodes—Thinking OFF for `Qwen3.8-27B`, `Gemma-4-26B-A4B`, and `Nemotron-3-Nano`, plus Thinking ON for `Nemotron-3-Nano`—and combined them with the 120 Thinking-ON episodes from Experiment 2 (`Stack` and `PickPlaceCan`, `keypose` and `skills`, `N = 5` shared seeds per cell). Every Thinking-OFF server was probed beforehand to verify zero reasoning tokens were emitted; live probing confirmed that `Inkling-2-Mini` is an **always-thinking** model with no Thinking-OFF mode.
 
 | Model | Scope | Thinking OFF SR | Thinking ON SR | Latency (OFF → ON) | Avg Turns (OFF → ON) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
 | `Qwen3.8-27B` | `text` + `vision_tools` (40 eps) | 85% (34/40) | **88%** (35/40) | **26.8 s** → 131.5 s | **5.9** → 6.8 |
 | `Gemma-4-26B-A4B` | `text` + `vision_tools` (40 eps) | **78%** (31/40) | 75% (30/40) | **5.5 s** → 48.2 s | **6.1** → 7.3 |
-| `Nemotron-3-Nano` | `text` only (20 eps) | **65%** (13/20) | 0% (0/20) | **5.4 s** → 24.4 s | 7.1 → 1.1 |
+| `Nemotron-3-Nano` | `text` only (20 eps) | **65%** (13/20) | 0% (0/20)* | **5.4 s** → 24.4 s | 7.1 → 1.1 |
 | `Inkling-2-Mini` | `text` + `vision_tools` (40 eps) | *not supported* | **88%** (35/40) | 54.8 s *(ON only)* | 6.9 *(ON only)* |
+
+*\*All 20 `Nemotron-3-Nano` Thinking-ON episodes hit the 2,048-token per-turn cap (19 on Turn 1 at 87.5 tok/s, 1 on Turn 2), so 0/20 reflects budget exhaustion rather than reasoning quality.*
 
 ![Thinking OFF vs Thinking ON Ablation](assets/l4_v2/thinking_ablation.png)
 
-The data reveals a clean split depending on how noisy the control problem is:
-
-1. **On high-level `skills`, thinking adds latency with zero accuracy gain.** `Qwen3.8` and `Gemma-4` achieve the exact same success rate with Thinking OFF (100% and 95%) while running 5–10× faster (`Gemma-4` averages 1.6 s on `text` and 3.5 s on `vision_tools`).
-2. **On clean `text` `keypose`, thinking actually hurts.** Both `Gemma-4` (100% → 50%) and `Qwen3.8` (80% → 60%) lose accuracy when thinking is turned on because they second-guess waypoints and burn extra turns.
-3. **On noisy `vision_tools` `keypose`, thinking genuinely helps.** When coordinating RGB-D measurements with camera feedback and low-level waypoints, turning thinking on lifts `Qwen3.8` from 60% to 90% and `Gemma-4` from 20% to 60%.
-4. **Unbounded thinking can break smaller budgets.** With Thinking ON at a 2,048-token cap, `Nemotron-3-Nano` spent its entire Turn-1 budget reasoning without emitting a single tool call (0/20), whereas with Thinking OFF it solved 100% of `skills` episodes in 1.6 s.
+1. **On high-level `skills`, thinking adds 5–10× latency with zero accuracy gain.** `Qwen3.8` (20/20) and `Gemma-4` (19/20) keep identical accuracy with Thinking OFF while running much faster (`Gemma-4` averages 1.6 s on `text` and 3.5 s on `vision_tools`; `Qwen3.8` drops from 73.7 s to 13.1 s).
+2. **Efficiency depends on reasoning mode as much as architecture.** Always-thinking `Inkling-2-Mini` (35/40, 54.8 s) ties `Qwen3.8` Thinking ON (35/40, 131.5 s) at less than half the latency, but `Qwen3.8` Thinking OFF reaches almost the same accuracy (34/40) in 26.8 s—roughly twice as fast as `Inkling`. Meanwhile, `Gemma-4` Thinking OFF reaches 31/40 in just 5.5 s, whereas sparse `Nemotron` lags behind at 13/20 (`text` only, 100% on `skills` in 1.6 s).
+3. **On `keypose`, the OFF vs. ON accuracy shift is suggestive but underpowered (`n = 10` per cell).** Because seeds are shared across modes, we report paired outcomes `(both OK, OFF-only, ON-only, both fail)`:
+   - Oracle `text` `keypose`: `Gemma-4` 10/10 OFF vs. 5/10 ON `(5, 5, 0, 0)`, exact McNemar `p = 0.063`; `Qwen3.8` 8/10 OFF vs. 6/10 ON `(4, 4, 2, 0)`, `p = 0.688`.
+   - `vision_tools` `keypose`: `Qwen3.8` 6/10 OFF vs. 9/10 ON `(5, 1, 4, 0)`, `p = 0.375`; `Gemma-4` 2/10 OFF vs. 6/10 ON `(1, 1, 5, 3)`, `p = 0.219`.
+   - Even pooled across both models (`n = 20` paired episodes), both opposite-direction shifts sit at paired McNemar `p = 0.065`. Treat this as a plausible hypothesis—overthinking on oracle text vs. visual verification on RGB-D—that needs more seeds before drawing a firm rule.
+4. **Token-budget caveat on `Nemotron-3-Nano` Thinking ON.** Every `Nemotron` Thinking-ON run hit the 2,048-token cap without finishing its turn (19/20 on Turn 1, 1/20 on Turn 2), whereas with Thinking OFF it solved 10/10 `skills` episodes in 1.6 s. This shows `Nemotron`'s thinking trace does not fit a 2,048-token budget, not that its reasoning fails in general.
 
 ---
 
@@ -153,7 +158,7 @@ Before self-hosting on L4, we benchmarked `gpt-oss-20b`, `qwen3.8-27b`, `gpt-oss
 
 - Under `text` + `skills`, all four API models reached 100% in 1.5 average turns (`$0.00012–$0.00039` per episode), cutting token usage 10–15× compared to `direct`.
 - On `gemini-3.5-flash-lite`, raw `vision` increased token usage 12–28× and cost 11–22× while dropping `Stack` success to 0–33%.
-- Groq's XML tool parser stripped negative signs on `qwen/qwen3.8-27b`; switching to JSON mode restored `skills` to 100%, and self-hosting on L4 later restored `Stack` `keypose` from 33% to 100%.
+- Groq's XML tool parser stripped negative signs on `qwen/qwen3.8-27b`, requiring JSON mode to restore `skills` to 100%; self-hosting on L4 later saw `Stack` `keypose` rise from 33% to 100% (`n = 3`, though serving mode, temperature, and quantization also changed).
 
 </details>
 
